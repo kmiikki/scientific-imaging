@@ -1,0 +1,18 @@
+{
+  "events": [
+    {
+      "time_s": 22,
+      "action": "detection",
+      "result": "detected"
+    },
+    {
+      "time_s": 27,
+      "action": "detection",
+      "result": "no_change"
+    },
+    {
+      "time_s": 42.5,
+      "action": "capture"
+    }
+  ]
+}

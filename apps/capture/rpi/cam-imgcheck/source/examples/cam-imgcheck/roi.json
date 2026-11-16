@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0",
+  "image": {
+    "width": 1280,
+    "height": 720
+  },
+  "roi": {
+    "absolute": {
+      "x0": 301,
+      "x1": 621,
+      "y0": 211,
+      "y1": 451,
+      "width": 321,
+      "height": 241
+    },
+    "relative": {
+      "x0": 0.23515625,
+      "y0": 0.29305555555555557,
+      "width": 0.25078125,
+      "height": 0.3347222222222222
+    }
+  },
+  "geometry": {
+    "aspect_ratio": 1.3319502074688796,
+    "even_dimensions": false,
+    "arbitrary_dimensions": true
+  },
+  "selection": {
+    "adjustment": "none",
+    "adjusted": false
+  }
+}

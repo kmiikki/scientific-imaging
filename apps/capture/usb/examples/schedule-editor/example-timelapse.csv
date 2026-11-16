@@ -1,0 +1,7 @@
+time,action,value,end,hold,return
+120,interval,10,,,
+3000,interval,1,,,
+3100,interval,2,,,
+3200,motion,0.25,5000,15,previous
+3300,stop,,,,
+5000,resume,,,,

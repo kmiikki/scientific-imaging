@@ -1,0 +1,74 @@
+{
+  "tool": "roi-camera.py",
+  "status": "failed",
+  "error": "camera did not settle to requested exposure/gain/WB/LensPosition; no frame accepted and focus lock not confirmed",
+  "accepted_frame": null,
+  "camera": {
+    "key": "imx708_noir",
+    "name": "imx708_noir",
+    "model": "imx708_noir",
+    "num": 1,
+    "id": "/base/axi/pcie@1000120000/rp1/i2c@80000/imx708@1a",
+    "location": 2,
+    "rotation": 180
+  },
+  "requested_af": {
+    "supported": true,
+    "mode": "manual",
+    "method": "value",
+    "requested_lens_position": 0.0,
+    "lock_target": 0.0,
+    "af_search_success": null,
+    "verified": false
+  },
+  "requested_white_balance": {
+    "mode": "auto",
+    "requested_colour_gains": null,
+    "control_colour_gains": null,
+    "verified": false
+  },
+  "last_observed_metadata": {
+    "SensorTimestamp": 490544260360000,
+    "ScalerCrop": [
+      0,
+      0,
+      4608,
+      2592
+    ],
+    "DigitalGain": 1.0013623237609863,
+    "FrameWallClock": 1793243138007491840,
+    "AfPauseState": 0,
+    "ControlListSequence": 2299,
+    "ExposureTime": 29997,
+    "FocusFoM": 583,
+    "SensorTemperature": 80.0,
+    "FrameDuration": 69669,
+    "LensPosition": 0.0,
+    "ColourTemperature": 4500,
+    "Lux": 417.715087890625,
+    "ColourGains": [
+      1.1204782724380493,
+      1.8887680768966675
+    ],
+    "SensorBlackLevels": [
+      4096,
+      4096,
+      4096,
+      4096
+    ],
+    "AeState": 2,
+    "AfState": 0,
+    "AnalogueGain": 1.6677523851394653,
+    "ColourCorrectionMatrix": [
+      1.4086419343948364,
+      -0.3480415642261505,
+      -0.06060921400785446,
+      -0.3224530518054962,
+      1.5717054605484009,
+      -0.24924474954605103,
+      -0.011675461195409298,
+      -0.6307857036590576,
+      1.6424622535705566
+    ]
+  }
+}

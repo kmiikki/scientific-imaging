@@ -1,0 +1,8 @@
+{
+  "events": [
+    {
+      "time_s": 42.5,
+      "action": "capture"
+    }
+  ]
+}

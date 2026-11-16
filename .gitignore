@@ -1,0 +1,47 @@
+# Python / test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# Build products
+*.o
+*.so
+*.a
+*.exe
+*.dll
+*.dylib
+
+# Native binaries built from these source files
+/apps/capture/usb/vrecorder/native/ffv1_crc
+/apps/capture/usb/vrecorder/native/packet_bridge
+
+# Local / generated data and recordings
+*.log
+*.pts
+*.mp4
+*.mkv
+*.avi
+*.h264
+*.raw
+*.tmp
+.DS_Store
+
+# Tool-produced local report directories
+/repo-build-reports/
+
+
+# Temporary import packages
+/.import-staging/
+
+# Generated ROI Camera outputs
+/roi-fov.png
+/roi.png
+/roi.json
+/roi-camera-metadata.json
+/roi-camera-error-*.json

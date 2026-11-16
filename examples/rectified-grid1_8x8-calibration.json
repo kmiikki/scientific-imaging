@@ -1,0 +1,84 @@
+{
+  "schema_version": 2,
+  "source_image_size_px": [
+    3280,
+    2464
+  ],
+  "reference_corners_px_TL_TR_BR_BL": [
+    [
+      1044.0,
+      722.0
+    ],
+    [
+      2298.0,
+      732.0
+    ],
+    [
+      2418.0,
+      1164.0
+    ],
+    [
+      919.0,
+      1156.0
+    ]
+  ],
+  "reference_grid": {
+    "cells_x": 6,
+    "cells_y": 3,
+    "cell_width": 1.0,
+    "cell_height": 1.0,
+    "width": 6.0,
+    "height": 3.0,
+    "unit": "cm"
+  },
+  "grid_detection": {
+    "roi_only": true,
+    "boundary_lines_included": true,
+    "estimated": {
+      "x": {
+        "cells": 6,
+        "reliable": true,
+        "matched_internal_lines": 5,
+        "support": 1.0,
+        "precision": 1.0,
+        "peak_polarity": "bright"
+      },
+      "y": {
+        "cells": 3,
+        "reliable": true,
+        "matched_internal_lines": 2,
+        "support": 1.0,
+        "precision": 0.8,
+        "peak_polarity": "dark"
+      }
+    },
+    "accepted_automatic": true
+  },
+  "transformation": {
+    "mode": "extended",
+    "output_size_px": [
+      1600,
+      1194
+    ],
+    "output_homography": [
+      [
+        0.46492828195676605,
+        0.525127342296089,
+        0.6297351253241162
+      ],
+      [
+        -0.01557872025772812,
+        1.2435493336564725,
+        51.51215818148601
+      ],
+      [
+        -1.4078083425809587e-05,
+        0.0006555068730232229,
+        1.0
+      ]
+    ]
+  },
+  "lens_distortion_correction": false,
+  "reference_image": "rectified-grid1_8x8-reference.png",
+  "overlay_image": "m-grid1_8x8.jpg"
+}

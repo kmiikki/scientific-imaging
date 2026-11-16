@@ -1,0 +1,18 @@
+{
+  "format":"camera-program", "version":1, "id":"video-after-ready",
+  "capture_domain":"video", "profile":"video.v1", "entry_phase":"wait",
+  "defaults":{"recording_view":"fov", "preview_view":"follow"},
+  "triggers":[{"id":"advance", "source":"manual"}],
+  "phases":[
+    {"id":"wait", "capture":false, "settings":{"fps":120},
+     "transitions":[
+       {"id":"go", "to":"measure", "priority":10, "when":{"trigger":"advance"}},
+       {"id":"timeout", "to":null, "priority":20, "when":{"at_program_s":300}}
+     ]},
+    {"id":"measure", "capture":true, "settings":{"fps":120},
+     "events":[{"id":"show-fov", "after_s":2, "set":{"preview_view":"fov"}}],
+     "ramps":[{"id":"rates", "type":"values", "parameter":"fps",
+               "start_s":5, "hold_s":5, "values":[60,30]}],
+     "transitions":[{"id":"finish", "to":null, "priority":10, "when":{"after_s":20}}]}
+  ]
+}

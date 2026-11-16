@@ -1,0 +1,18 @@
+{
+  "format":"camera-program", "version":1, "id":"sample-ready",
+  "capture_domain":"timelapse", "profile":"timelapse.v1", "entry_phase":"wait",
+  "triggers":[
+    {"id":"advance", "source":"manual"},
+    {"id":"sample_motion", "source":"motion",
+     "parameters":{"detector_ref":"sample-detector", "emit":"onset"}}
+  ],
+  "phases":[
+    {"id":"wait", "capture":false,
+     "transitions":[
+       {"id":"manual-ready", "to":"measure", "priority":10, "when":{"trigger":"advance"}},
+       {"id":"motion-ready", "to":"measure", "priority":20, "when":{"trigger":"sample_motion"}}
+     ]},
+    {"id":"measure", "capture":true, "settings":{"interval_s":1},
+     "transitions":[{"id":"finish", "to":null, "priority":10, "when":{"after_s":30}}]}
+  ]
+}

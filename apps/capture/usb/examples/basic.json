@@ -1,0 +1,100 @@
+{
+  "schema_version": "1.0",
+  "program": "tlcam-usb.py",
+  "settings": {
+    "camera": {
+      "selector": {
+        "key": "32e4:5234"
+      },
+      "settings": {
+        "name": "Example AR0234 configuration",
+        "resolution": {
+          "width": 1920,
+          "height": 1200
+        },
+        "stream": {
+          "fourcc": "YUYV",
+          "fps": 30
+        },
+        "exposure": {
+          "auto": false,
+          "exposure_ms": 20,
+          "gain": 128
+        },
+        "white_balance": {
+          "auto": false,
+          "manual_mode": "ct",
+          "ct_k": 4650
+        },
+        "transforms": {
+          "rotate": 0,
+          "grayscale": false,
+          "inverse": false
+        }
+      }
+    },
+    "roi": null,
+    "capture": {
+      "interval_s": 2.0,
+      "timing_mode": "adaptive",
+      "adaptive_limit": 3,
+      "duration_s": 1209600,
+      "max_frames": null,
+      "camera_failure_limit": 3,
+      "auto_start_capture": false,
+      "settle": {
+        "timeout_s": 8.0,
+        "image_check": true,
+        "comparisons": 3,
+        "threshold": 1.0
+      },
+      "runtime_settle": true
+    },
+    "detection": {
+      "enabled": false,
+      "disabled": false,
+      "mode": "motion",
+      "channel": "gray",
+      "metric": "pixels",
+      "interval_s": 1.0,
+      "size": "auto",
+      "pixels": {
+        "threshold": 10,
+        "area_percent": 1.0,
+        "denoise": {
+          "method": "median",
+          "kernel_size": 3
+        }
+      },
+      "mean": {
+        "threshold": 10.0,
+        "direction": "either"
+      },
+      "motion_capture": {
+        "interval_s": null,
+        "hold_s": 0.0,
+        "return": null
+      }
+    },
+    "output": {
+      "base_dir": "captures",
+      "datetime_dir": true,
+      "name": "",
+      "prefix": "sample-",
+      "digits": 6,
+      "first_number": 1,
+      "format": "jpg",
+      "jpeg_quality": 90,
+      "artist": ""
+    },
+    "preview": {
+      "enabled": false,
+      "max_fps": 2.0
+    },
+    "schedule": null,
+    "integration": {
+      "enabled": false,
+      "backend": "none"
+    }
+  }
+}

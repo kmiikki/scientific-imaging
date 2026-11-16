@@ -1,0 +1,67 @@
+{
+  "phase": "measurement",
+  "command_monotonic_ns": 104402500904486,
+  "receive_monotonic_ns": 104412628993323,
+  "accepted_readback": false,
+  "metadata": {
+    "SensorTimestamp": 104412610040000,
+    "ScalerCrop": [
+      784,
+      456,
+      3072,
+      1728
+    ],
+    "DigitalGain": 1.00048828125,
+    "FrameWallClock": 1793552575665747200,
+    "AfPauseState": 0,
+    "ControlListSequence": 487,
+    "ExposureTime": 32876,
+    "FocusFoM": 25,
+    "SensorTemperature": 40.0,
+    "FrameDuration": 33327,
+    "LensPosition": 0.6190172433853149,
+    "ColourTemperature": 4500,
+    "Lux": 233.56056213378906,
+    "ColourGains": [
+      1.1971209049224854,
+      1.9510560035705566
+    ],
+    "SensorBlackLevels": [
+      4096,
+      4096,
+      4096,
+      4096
+    ],
+    "AeState": 0,
+    "AfState": 0,
+    "AnalogueGain": 1.4992679357528687,
+    "ColourCorrectionMatrix": [
+      1.4086419343948364,
+      -0.3480415642261505,
+      -0.06060921400785446,
+      -0.3224530518054962,
+      1.5717054605484009,
+      -0.24924474954605103,
+      -0.011675461195409298,
+      -0.6307857036590576,
+      1.6424622535705566
+    ]
+  },
+  "requested_exposure_us": 33333,
+  "reported_exposure_us": 32876,
+  "exposure_difference_us": -457.0,
+  "exposure_tolerance_us": 333.33,
+  "exposure_readback_passed": false,
+  "exposure_readback_policy": "absolute-relative",
+  "confirmed_fence": {
+    "requested_exposure_us": 16666,
+    "reported_exposure_us": 16649,
+    "sensor_timestamp": 104402481179000,
+    "strict_tolerance_us": 50.0
+  },
+  "fence_provenance_passed": true,
+  "requested_lens_position": 0.6190172433853149,
+  "reported_lens_position": 0.6190172433853149,
+  "lens_readback_passed": true,
+  "source": "imx708-bounded-hardware-capture/autoexp-readbacks.jsonl"
+}
