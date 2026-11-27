@@ -1,77 +1,36 @@
 # Installable Scientific Imaging commands
 
-This list reflects the current `apps/` entrypoints, not acceptance of every application. Select commands with repeated `--app NAME` arguments.
+The installer reads one catalog for platform compatibility, the menu, dependency
+checks and automation. The catalog contains 78 Python commands and one native
+Pi preview. Raspberry Pi OS Trixie offers 74 standard components plus the optional native preview. Ubuntu selects 65. The Windows installer selects 61 commands. The earlier pilot’s file-analysis entries use the existing Python environments. See the [scientific commands and data formats](../testing/COLOUR_ANALYSIS.md). The commands below derive the counts and individual entries from
+the source. [Authoritative application catalog](../../scripts/install/app-catalog.json) See the [historical inventory](../testing/HISTORICAL_INVENTORY.md) for the 26 additions, three retired progressive graph generators and the revised ROI and prompt interfaces.
 
-| Command | Location and environment | Source |
-|---|---|---|
-| `build_maps.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/analysis/image/build_maps.py` |
-| `imgprof.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/analysis/image/imgprof.py` |
-| `video-rescale.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/analysis/video/video-rescale.py` |
-| `video-retime.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/analysis/video/video-retime.py` |
-| `video-timing.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/analysis/video/video-timing.py` |
-| `awbcal-usb.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/calibration/awb/awbcal-usb.py` |
-| `awbgains-rpi.py` | bin-rpi / rpi | `apps/calibration/awb/awbgains-rpi.py` |
-| `compare_awb.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/calibration/awb/compare_awb.py` |
-| `ct-hysteresis-usb.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/calibration/awb/ct-hysteresis-usb.py` |
-| `ct-settling-usb.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/calibration/awb/ct-settling-usb.py` |
-| `ct-sweep-usb.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/calibration/awb/ct-sweep-usb.py` |
-| `plot_awb.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/calibration/awb/plot_awb.py` |
-| `camera-config.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/calibration/camera-characterization/camera-config.py` |
-| `campreview-usb.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/calibration/camera-characterization/campreview-usb.py` |
-| `csv2json.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/calibration/camera-characterization/csv2json.py` |
-| `wb-format-compare.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/calibration/camera-characterization/wb-format-compare.py` |
-| `wb-settling-scan.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/calibration/camera-characterization/wb-settling-scan.py` |
-| `wb-step-response.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/calibration/camera-characterization/wb-step-response.py` |
-| `autoexp-rpi.py` | bin-rpi / rpi | `apps/calibration/exposure/autoexp-rpi.py` |
-| `autoexp-usb.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/calibration/exposure/autoexp-usb.py` |
-| `roi-sharpness-rpi.py` | bin-rpi / rpi | `apps/calibration/focus/roi-sharpness-rpi.py` |
-| `cam-imgcheck` | bin-rpi / rpi | `apps/capture/rpi/cam-imgcheck/cam-imgcheck.py` |
-| `camera-rpi.py` | bin-rpi / rpi | `apps/capture/rpi/camera-rpi.py` |
-| `campreview-rpi.py` | bin-rpi / rpi | `apps/capture/rpi/campreview-rpi.py` |
-| `tlcam-rpi.py` | bin-rpi / rpi | `apps/capture/rpi/tlcam-rpi.py` |
-| `vrecorder-full-rpi.py` | bin-rpi / rpi | `apps/capture/rpi/vrecorder-full-rpi.py` |
-| `vrecorder-le-rpi.py` | bin-rpi / rpi | `apps/capture/rpi/vrecorder-le-rpi.py` |
-| `camera-usb.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/capture/usb/camera-usb.py` |
-| `tlcam-usb.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/capture/usb/tlcam-usb.py` |
-| `vrecorder-playback.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/capture/usb/vrecorder-playback.py` |
-| `vrecorder-usb.py` | bin / Ubuntu science + two native helpers built with the same SDK | `apps/capture/usb/vrecorder-usb.py` |
-| `vrecorder_le.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/capture/usb/vrecorder_le.py` |
-| `ptbatch.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/geometry/perspective/ptbatch.py` |
-| `ptransform_extended.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/geometry/perspective/ptransform_extended.py` |
-| `vid2pic.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/media/video-to-images/vid2pic.py` |
-| `roi-info.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/roi/analysis/roi-info.py` |
-| `roi-camera-rpi.py` | bin-rpi / rpi | `apps/roi/editor/roi-camera-rpi.py` |
-| `roi-camera-usb.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/roi/editor/roi-camera-usb.py` |
-| `roi-select-ar.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/roi/editor/roi-select-ar.py` |
-| `roi-select.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/roi/editor/roi-select.py` |
-| `roiapps.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/roi/editor/roiapps.py` |
-| `roi-autocrop.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/roi/extraction/roi-autocrop.py` |
-| `roi-crop.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/roi/extraction/roi-crop.py` |
-| `roi-ini2json.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/roi/extraction/roi-ini2json.py` |
-| `roi-margins.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/roi/extraction/roi-margins.py` |
-| `roi-pad-v2.py` | bin / lab314 (Pi), science (Ubuntu) | `apps/roi/extraction/roi-pad-v2.py` |
-| `cam-preview` | bin-rpi / native, optional, libcamera 0.8 build + IMX477 PASS | `platform/raspberry-pi/cam-preview/rpicam-apps` |
+```sh
+cd scientific-imaging/scripts/install
+/usr/bin/python3 -IB sci_apps.py list
+/usr/bin/python3 -IB sci_apps.py list --json
+bash 01-install.sh --all --plan --json
+```
 
-## Limits
+The camera and capture group includes Pi preview, still capture, timelapse,
+Cam-imgcheck and both Pi video recorders, together with supported USB tools.
+Calibration and focus include exposure, white balance, camera-characterization
+and sharpness tools. ROI and image analysis include editing, extraction,
+profiling and perspective correction. Video analysis and media conversion
+include timing, scaling, retiming, frame extraction and recording playback.
 
-There are 47 components: 46 Python commands and one optional C++ component.
-USB Full helpers are packaged on Ubuntu using the selected Science SDK.
-Raspberry Pi USB Full has not passed hardware/ABI qualification. A bounded
-libcamera 0.8 build and IMX477 preview passed; this does not broaden other
-applications' acceptance limits.
+General apps use `/opt/lab314` on Pi and the existing `science` environment
+on Ubuntu. Pi CSI commands use `/opt/rpi`; the native preview uses the
+target system's compiled camera libraries.
 
-The installer lists general entrypoints by source inspection. The three `ct-*`
-diagnostics currently require Windows/DirectShow at runtime even though the Linux
-catalog discovers them. Use their source commands on Windows; listing them does
-not establish Linux camera support. Windows LE also has a source-based workflow.
+| Component | Compatibility |
+|---|---|
+| `vrecorder-usb.py` | Ubuntu with native helpers built against the selected Science FFmpeg SDK. Pi USB Full packaging remains unqualified. |
+| `ct-hysteresis-usb.py`, `ct-settling-usb.py`, `ct-sweep-usb.py` | Windows installer and DirectShow workflows. The Linux installer excludes them. |
+| `cam-preview` | Optional on Pi. Select `--app cam-preview` or `--all --with-cam-preview`. The [platform matrix](PLATFORM_MATRIX.md) identifies the Pi 5 sensors and displays exercised and the pending Pi 4 tests. |
+| `vrecorder-full-rpi.py` | Persistent recordings require ext4. |
+| `sres`, `superres` | Importable image-analysis modules, shipped in the application payload source layout. |
 
-Historical sources, Windows-specific entrypoints, tests, probes, developer tools
-and support modules are not additional installation commands. `superres`/`sres`
-are modules rather than standalone CLIs. The original apps/shared structure is
-copied into each versioned lib payload to preserve dynamic imports; this favors
-compatibility over size optimization without introducing another shared runtime.
-
-Pi applications are restricted to Raspberry Pi OS Trixie by the controller.
-General commands are listed on both installer hosts, subject to their own runtime
-requirements. Only specifically tested applications have functional acceptance;
-the complete catalogue has not undergone hardware acceptance.
+Installer support records whether a component can be selected on a host.
+Application qualification records the specific sensor, mode, driver, desktop
+and filesystem tested. The [platform matrix](PLATFORM_MATRIX.md) lists the Windows commands and dependencies. [Installer and lifecycle guide](SCIENTIFIC_IMAGING_APPS.md)

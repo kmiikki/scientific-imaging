@@ -3,6 +3,13 @@
 
 from __future__ import annotations
 
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--version"]:
+        print("csv2json.py 0.1")
+        raise SystemExit(0)
+
 import argparse
 import csv
 from datetime import datetime

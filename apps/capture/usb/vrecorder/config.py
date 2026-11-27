@@ -9,6 +9,8 @@ from camera_shared.backends.usb import camera_usb as usb
 from camera_shared.backends.usb.camera_capture_usb import control_names
 from capture_common.values import number
 
+from . import __version__
+
 # FFmpeg's documented V4L2 raw pixel format / compressed codec names.
 INPUT_FORMATS = {'MJPG': 'mjpeg', 'YUYV': 'yuyv422', 'UYVY': 'uyvy422', 'NV12': 'nv12', 'RGB3': 'rgb24', 'BGR3': 'bgr24',
                  'GREY': 'gray', 'Y16 ': 'gray16le'}
@@ -92,7 +94,7 @@ def select_mode(modes, settings, *, interactive=False, read=input, write=print):
         default = choose_index(Prompts({}, read=read, write=write), 'Mode', labels, default)
     chosen = choices[default]
     if chosen[2] not in INPUT_FORMATS:
-        raise ValueError(f'FFmpeg input mapping for {chosen[2]!r} is not supported in v0.1')
+        raise ValueError(f'FFmpeg input mapping for {chosen[2]!r} is not supported in v{__version__}')
     settings['resolution'] = dict(zip(('width', 'height'), chosen[:2]))
     settings['stream'] = {'fourcc': chosen[2], 'fps': chosen[3]}
     return chosen

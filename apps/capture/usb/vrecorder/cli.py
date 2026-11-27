@@ -90,7 +90,7 @@ def main(argv=None):
     exit_code = 1
     try:
         if not sys.platform.startswith('linux'):
-            raise ValueError('vrecorder-usb v0.1 supports Linux/V4L2 only; shared Windows code is unchanged')
+            raise ValueError(f'vrecorder-usb {__version__} supports Linux/V4L2 only; shared Windows code is unchanged')
         for exe in ('ffmpeg', 'ffprobe', 'v4l2-ctl'):
             if shutil.which(exe) is None:
                 raise ValueError(f'Required executable not found: {exe}')
@@ -108,9 +108,9 @@ def main(argv=None):
         # Only implemented output semantics are materialized. Do not silently
         # carry inherited still ROI/transforms into a reusable recording config.
         if settings.get('roi') or settings.get('use_roi'):
-            log('ROI is not applied in v0.1: recording full frame.')
+            log(f'ROI is not applied in {__version__}: recording full frame.')
         if any(settings.get('transforms', {}).values()) or settings.get('geometry'):
-            log('Inherited image geometry/transforms are not applied in v0.1.')
+            log(f'Inherited image geometry/transforms are not applied in {__version__}.')
         recording_settings = {key: deepcopy(settings[key]) for key in
                               ('name', 'resolution', 'stream', 'exposure', 'white_balance') if key in settings}
         paths = output_paths(args.output or datetime.now().strftime('vrecorder-%Y%m%d-%H%M%S.mkv'))

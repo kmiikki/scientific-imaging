@@ -16,6 +16,13 @@ Coordinate convention follows roi_common.py: x1 and y1 are inclusive.
 from __future__ import annotations
 
 # Resolve shared helpers relative to the source/payload, including symlinked commands.
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--version"]:
+        print("roi-autocrop.py 1.0.0")
+        raise SystemExit(0)
+
 from pathlib import Path as _ModulePath
 import sys as _module_sys
 _shared_modules = _ModulePath(__file__).resolve().parents[3] / "shared" / "usb-tools" / "camera_tests_10"
@@ -118,6 +125,11 @@ def parse_args() -> argparse.Namespace:
         default=0,
         metavar="PIXELS",
         help="Add this many vertical pixels around the detected ROI. Default: 0",
+    )
+
+    parser.add_argument(
+        "--legacy-channel-mean", action="store_true",
+        help="Compare arithmetic channel means as in historical autocrop.py (inclusive nonzero threshold).",
     )
 
     dimension_policy = parser.add_mutually_exclusive_group()
@@ -242,6 +254,7 @@ def channel_difference(means, reference):
 def detect_content_bounds(
     image,
     threshold: float,
+    legacy_channel_mean: bool = False,
 ) -> tuple[int, int, int, int]:
     """Return detected inclusive bounds x0, y0, x1, y1.
 
@@ -253,22 +266,22 @@ def detect_content_bounds(
     analysis = analysis_image(image)
     height, width = analysis.shape[:2]
 
-    if analysis.ndim == 2:
-        column_means = analysis.mean(axis=0, dtype=np.float64)
-        row_means = analysis.mean(axis=1, dtype=np.float64)
-    else:
-        column_means = analysis.mean(axis=0, dtype=np.float64)
-        row_means = analysis.mean(axis=1, dtype=np.float64)
+    column_means = analysis.mean(axis=0, dtype=np.float64)
+    row_means = analysis.mean(axis=1, dtype=np.float64)
+    if legacy_channel_mean and analysis.ndim == 3:
+        column_means = column_means.mean(axis=1)
+        row_means = row_means.mean(axis=1)
+    crosses = np.greater_equal if legacy_channel_mean and threshold > 0 else np.greater
 
     left_diff = channel_difference(column_means, column_means[0])
     right_diff = channel_difference(column_means, column_means[-1])
     top_diff = channel_difference(row_means, row_means[0])
     bottom_diff = channel_difference(row_means, row_means[-1])
 
-    left_hits = np.flatnonzero(left_diff > threshold)
-    right_hits = np.flatnonzero(right_diff > threshold)
-    top_hits = np.flatnonzero(top_diff > threshold)
-    bottom_hits = np.flatnonzero(bottom_diff > threshold)
+    left_hits = np.flatnonzero(crosses(left_diff, threshold))
+    right_hits = np.flatnonzero(crosses(right_diff, threshold))
+    top_hits = np.flatnonzero(crosses(top_diff, threshold))
+    bottom_hits = np.flatnonzero(crosses(bottom_diff, threshold))
 
     missing: list[str] = []
     if left_hits.size == 0:
@@ -315,6 +328,7 @@ def create_detected_roi(
     image,
     *,
     threshold: float,
+    legacy_channel_mean: bool = False,
     margin_x: int,
     margin_y: int,
     arbitrary_dimensions: bool,
@@ -322,7 +336,7 @@ def create_detected_roi(
     selection: dict[str, str],
 ) -> dict:
     image_height, image_width = image.shape[:2]
-    bounds = detect_content_bounds(image, threshold)
+    bounds = detect_content_bounds(image, threshold, legacy_channel_mean)
     x0, y0, x1, y1 = expand_bounds(
         bounds,
         image_width,
@@ -478,6 +492,7 @@ def build_auto_jobs(
     manifest_path: Path,
     *,
     threshold: float,
+    legacy_channel_mean: bool = False,
     margin_x: int,
     margin_y: int,
     arbitrary_dimensions: bool,
@@ -524,6 +539,7 @@ def build_auto_jobs(
         try:
             data = create_detected_roi(
                 image,
+                legacy_channel_mean=legacy_channel_mean,
                 threshold=threshold,
                 margin_x=margin_x,
                 margin_y=margin_y,
@@ -531,7 +547,7 @@ def build_auto_jobs(
                 adjustment=adjustment,
                 selection={
                     "tool": TOOL_NAME,
-                    "method": "autocrop-auto",
+                    "method": "autocrop-auto-legacy-mean" if legacy_channel_mean else "autocrop-auto",
                     "reference": reference,
                 },
             )
@@ -691,6 +707,7 @@ def run_auto(
         arbitrary_dimensions=arbitrary_dimensions,
         adjustment=adjustment,
         full_on_fail=args.full,
+        legacy_channel_mean=args.legacy_channel_mean,
         full_path=args.full_path,
     )
 
@@ -764,6 +781,7 @@ def run_single(
     image = read_image(image_path)
     data = create_detected_roi(
         image,
+        legacy_channel_mean=args.legacy_channel_mean,
         threshold=args.threshold,
         margin_x=args.margin_x,
         margin_y=args.margin_y,
@@ -772,7 +790,7 @@ def run_single(
         selection=build_selection(
             image_path,
             output_path,
-            method="autocrop",
+            method="autocrop-legacy-mean" if args.legacy_channel_mean else "autocrop",
             full_path=args.full_path,
         ),
     )

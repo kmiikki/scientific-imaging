@@ -28,6 +28,13 @@ ROI modes (absolute pixels from the FHD frame):
 
 from __future__ import annotations
 
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--version"]:
+        print("wb-format-compare.py 1.0.0")
+        raise SystemExit(0)
+
 import argparse
 import csv
 import subprocess

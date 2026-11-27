@@ -1,0 +1,11 @@
+# Exclude local material from source archives even if it enters the index.
+/repo-build-reports export-ignore
+/.import-staging export-ignore
+/tests/superres_pytest_pack_v2.zip export-ignore
+/docs/testing/ring-buffer-prototype/niobium-20261114.json export-ignore
+/apps/capture/usb/vrecorder/native/ffv1_crc export-ignore
+/apps/capture/usb/vrecorder/native/packet_bridge export-ignore
+/apps/capture/usb/vrecorder/native/storage_native export-ignore
+
+# The Cam-imgcheck import keeps its supplied line endings and manifest digests.
+/apps/capture/rpi/cam-imgcheck/source/** -text whitespace=cr-at-eol,-blank-at-eof

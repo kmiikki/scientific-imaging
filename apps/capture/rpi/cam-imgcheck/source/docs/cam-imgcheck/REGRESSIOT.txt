@@ -1,0 +1,183 @@
+Scientific Imaging | v0.1.2 | Windows science | 2026-11-11
+Muiden moduulien vertailu erillisessä kopiossa. V0.1.1-sarake perustuu sen toimituksen tallennettuihin Windows-ajoihin.
+PYTHONUTF8=1. Camera- ja campreview-tapaukset ajettiin erillisinä prosesseina, aikaraja 14 s.
+
+test_camera-Tests.test_af_endpoints_idle | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_af_lock_and_distance_metadata | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_af_lock_requires_search_success_focused_state_and_manual_readback | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_append_failure_rolls_back_csv_length | v0.1.1 ERROR | v0.1.2 ERROR
+test_camera-Tests.test_camera_open_failure_and_timeout_cleanup | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_camera_selection_uses_reported_index | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_cli | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_cli_help_import_without_picamera | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_config_inheritance_and_cli_precedence | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_csv_baseline_and_rows | v0.1.1 ERROR | v0.1.2 ERROR
+test_camera-Tests.test_ctrl_c_during_saving_finishes_before_release | v0.1.1 ERROR | v0.1.2 ERROR
+test_camera-Tests.test_encoding_failure_has_no_partial_capture | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_endpoint_arrives_on_frame_16_gets_confirmation_reserve | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_exposure_gain_limits_units_steps | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_failed_pair_publication_rolls_back_image | v0.1.1 ERROR | v0.1.2 ERROR
+test_camera-Tests.test_flat_install_direct_command_and_wd_lookup | v0.1.1 ERROR | v0.1.2 ERROR
+test_camera-Tests.test_focus_distance_units_and_invalid | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_focus_menu_failure_restores_verified_zero | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_focus_modes_in_capture_metadata_and_no_af_controls_for_hq | v0.1.1 FAIL | v0.1.2 FAIL
+test_camera-Tests.test_frame_duration_cap_uses_reported_limits | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_interactive_iso_gain_input | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_interactive_out_of_range_settings_can_be_corrected | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_iso_request_and_gain_readbacks_in_snapshot | v0.1.1 FAIL | v0.1.2 FAIL
+test_camera-Tests.test_last_number_stops_without_wrap | v0.1.1 timeout | v0.1.2 timeout
+test_camera-Tests.test_manual_mismatch_not_masked_by_matching_focus | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_manual_wb_menu_failure_restores_previous | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_modes_and_no_upscaling | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_native_configuration_objects_are_recorded_without_deepcopy | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_numbering_collision_force_archives | v0.1.1 ERROR | v0.1.2 ERROR
+test_camera-Tests.test_once_json_png_same_pixels_provenance | v0.1.1 FAIL | v0.1.2 FAIL
+test_camera-Tests.test_pending_save_finishes_on_quit_and_gui_remains_active | v0.1.1 ERROR | v0.1.2 ERROR
+test_camera-Tests.test_preview_window_tracks_fov_roi_aspect_without_changing_saved_pixels | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_request_released_on_array_error | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_requested_actual_exposure_and_manual_gain_wb_stay_distinct | v0.1.1 FAIL | v0.1.2 FAIL
+test_camera-Tests.test_roi_cli_and_fov | v0.1.1 ERROR | v0.1.2 ERROR
+test_camera-Tests.test_roi_mapping_save_independent_of_preview | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_rollback_image_metadata_and_csv | v0.1.1 ERROR | v0.1.2 ERROR
+test_camera-Tests.test_stale_and_precontrol_frames_rejected | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_still_stream_request_and_metadata | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_timestamp_directory_and_artist_jpeg | v0.1.1 ERROR | v0.1.2 ERROR
+test_camera-Tests.test_transforms | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_wb_auto_manual_and_readback | v0.1.1 PASS | v0.1.2 PASS
+test_camera-Tests.test_window_close_releases_camera | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_af_failure_and_restore | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_af_lock_keeps_preview_live | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_af_timeout_does_not_stop_frames | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_async_command_failure_nonfatal | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_auto_observational_manual_conditions_separate | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_callback_copy_and_borrowed_lifetime | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_callback_invalid_shape_reported_without_releasing_borrow | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_camera_selection | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_centered_modes_and_default_fov | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_cli | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_configuration_inheritance_cli_precedence | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_ctrl_c_and_failed_start_release | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_custom_resolution_and_roi_minimum | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_exposure_gain_limits_and_units | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_first_frame_not_gated_by_settling | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_focus_distance_and_no_af | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_fps_fallback_and_strict | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_frame_duration_camera_limit_fallback | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_freeze_keeps_frame_metadata_pair_and_stream_running | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_gray_inverse_rotation | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_gui_first_frame_before_verification_and_release | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_gui_shortcuts_do_not_write_controls_and_freeze_drains_stream | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_gui_window_close_releases | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_help_without_picamera_and_foreign_cwd | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_highgui_tiny_initial_content_does_not_shrink_roi | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_iso_uses_camera_gain_limits_and_separate_readbacks | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_latest_slot_drops_backlog | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_long_exposure_budget_covers_warmup_and_confirmations | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_manual_endpoints_idle_and_late_confirmation | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_measured_fps_from_timestamps_not_mode | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_menu_invalid_inputs_and_zero | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_missing_readback_does_not_gate_image | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_modes_default_not_largest_and_max | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_normal_window_matches_roi_and_rotated_fov_aspect | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_per_stream_scalercrops_takes_precedence | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_pre_control_frames_display_but_never_verify | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_quit_cancels_idle_terminal_menu | v0.1.1 FAIL | v0.1.2 FAIL
+test_campreview-Tests.test_release_is_idempotent | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_roi_fov_zoom_rotate_does_not_change_bounds | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_roi_priority_and_schema | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_roi_reference_scalercrop_mapping | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_roi_sidecar_and_mismatch | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_roi_sidecar_other_camera_rejected | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_roi_sidecar_per_stream_crop | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_stale_not_republished | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_strict_long_exposure_refused | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_temperature_threshold_is_diagnostic | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_unknown_reference_refuses_cropped_sensor | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_verification_revoked_on_later_change | v0.1.1 PASS | v0.1.2 PASS
+test_campreview-Tests.test_wb_reuses_approved_readback | v0.1.1 PASS | v0.1.2 PASS
+
+rpi_calibration.log
+Ran 6 tests in 0.079s
+OK
+v0.1.1:n ja v0.1.2:n virhetapaukset samat: True
+
+rpi_exposure.log
+Ran 51 tests in 2.960s
+OK
+v0.1.1:n ja v0.1.2:n virhetapaukset samat: True
+
+rpi_roi_camera.log
+Ran 94 tests in 4.893s
+FAILED (failures=1, errors=48)
+test_broken_confirmation_run_is_rejected_with_specific_counter (test_roi_camera.EndpointDiagnosticsTests.test_broken_confirmation_run_is_rejected_with_specific_counter)
+test_endpoint_reached_at_end_of_old_window_gets_full_confirmation (test_roi_camera.EndpointDiagnosticsTests.test_endpoint_reached_at_end_of_old_window_gets_full_confirmation) (value=0, arrival=14)
+test_endpoint_reached_at_end_of_old_window_gets_full_confirmation (test_roi_camera.EndpointDiagnosticsTests.test_endpoint_reached_at_end_of_old_window_gets_full_confirmation) (value=0, arrival=15)
+test_endpoint_reached_at_end_of_old_window_gets_full_confirmation (test_roi_camera.EndpointDiagnosticsTests.test_endpoint_reached_at_end_of_old_window_gets_full_confirmation) (value=15, arrival=14)
+test_endpoint_reached_at_end_of_old_window_gets_full_confirmation (test_roi_camera.EndpointDiagnosticsTests.test_endpoint_reached_at_end_of_old_window_gets_full_confirmation) (value=15, arrival=15)
+test_failure_report_preserves_all_frame_checks_and_control_requests (test_roi_camera.EndpointDiagnosticsTests.test_failure_report_preserves_all_frame_checks_and_control_requests)
+test_manual_controls_fail_independently_and_auto_values_are_observations (test_roi_camera.EndpointDiagnosticsTests.test_manual_controls_fail_independently_and_auto_values_are_observations)
+test_menu_control_write_failure_returns_to_menu_and_retry_works (test_roi_camera.EndpointDiagnosticsTests.test_menu_control_write_failure_returns_to_menu_and_retry_works)
+test_menu_failure_can_restore_zero_without_ending_session (test_roi_camera.EndpointDiagnosticsTests.test_menu_failure_can_restore_zero_without_ending_session)
+test_nonfinite_observation_is_rejected_and_diagnostic_json_remains_valid (test_roi_camera.EndpointDiagnosticsTests.test_nonfinite_observation_is_rejected_and_diagnostic_json_remains_valid)
+test_original_reports_have_matching_manual_position_and_auto_wb (test_roi_camera.EndpointDiagnosticsTests.test_original_reports_have_matching_manual_position_and_auto_wb)
+test_stale_matching_position_is_never_accepted (test_roi_camera.EndpointDiagnosticsTests.test_stale_matching_position_is_never_accepted)
+test_temperature_optional_threshold_is_diagnostic_not_rejection (test_roi_camera.EndpointDiagnosticsTests.test_temperature_optional_threshold_is_diagnostic_not_rejection)
+test_distance_metadata_and_roi_schema (test_roi_camera.FocusDistanceTests.test_distance_metadata_and_roi_schema)
+test_distance_range_uses_camera_limits_without_clamping (test_roi_camera.FocusDistanceTests.test_distance_range_uses_camera_limits_without_clamping)
+test_main_distance_option_reaches_camera_and_metadata (test_roi_camera.FocusDistanceTests.test_main_distance_option_reaches_camera_and_metadata)
+test_adjacent_float32_gain_is_not_mistaken_for_requested (test_roi_camera.FocusWBTests.test_adjacent_float32_gain_is_not_mistaken_for_requested)
+test_af_lock_final_manual_readback_must_match_found_value (test_roi_camera.FocusWBTests.test_af_lock_final_manual_readback_must_match_found_value)
+test_af_timeout_never_claims_lock (test_roi_camera.FocusWBTests.test_af_timeout_never_claims_lock)
+test_camera_state_is_added_to_title_not_pixels (test_roi_camera.FocusWBTests.test_camera_state_is_added_to_title_not_pixels)
+test_continuous_is_the_auto_mode (test_roi_camera.FocusWBTests.test_continuous_is_the_auto_mode)
+test_exposure_controls_do_not_change_focus_or_white_balance (test_roi_camera.FocusWBTests.test_exposure_controls_do_not_change_focus_or_white_balance)
+test_failed_af_session_saves_failure_record_and_preserves_roi_outputs (test_roi_camera.FocusWBTests.test_failed_af_session_saves_failure_record_and_preserves_roi_outputs)
+test_frozen_frame_metadata_stays_with_accepted_image (test_roi_camera.FocusWBTests.test_frozen_frame_metadata_stays_with_accepted_image)
+test_fullscreen_status_overlay_does_not_modify_source_canvas (test_roi_camera.FocusWBTests.test_fullscreen_status_overlay_does_not_modify_source_canvas)
+test_lock_uses_af_cycle_then_actual_lens_position (test_roi_camera.FocusWBTests.test_lock_uses_af_cycle_then_actual_lens_position)
+test_manual_value_readback_mismatch_is_not_verified (test_roi_camera.FocusWBTests.test_manual_value_readback_mismatch_is_not_verified)
+test_manual_value_verification_and_dynamic_range (test_roi_camera.FocusWBTests.test_manual_value_verification_and_dynamic_range)
+test_saved_metadata_separates_requests_actual_and_success (test_roi_camera.FocusWBTests.test_saved_metadata_separates_requests_actual_and_success)
+test_startup_lock_is_after_camera_start (test_roi_camera.FocusWBTests.test_startup_lock_is_after_camera_start)
+test_success_without_focused_state_or_lens_readback_is_rejected (test_roi_camera.FocusWBTests.test_success_without_focused_state_or_lens_readback_is_rejected) (attr='missing_lens')
+test_success_without_focused_state_or_lens_readback_is_rejected (test_roi_camera.FocusWBTests.test_success_without_focused_state_or_lens_readback_is_rejected) (attr='af_state')
+test_unsuccessful_af_cycle_never_claims_lock (test_roi_camera.FocusWBTests.test_unsuccessful_af_cycle_never_claims_lock)
+test_wb_auto_does_not_claim_fixed_gains_verified (test_roi_camera.FocusWBTests.test_wb_auto_does_not_claim_fixed_gains_verified)
+test_wb_manual_float32_readback_preserves_requested_values (test_roi_camera.FocusWBTests.test_wb_manual_float32_readback_preserves_requested_values)
+test_wb_manual_requires_both_gains_within_reported_limits (test_roi_camera.FocusWBTests.test_wb_manual_requires_both_gains_within_reported_limits)
+test_wb_readback_mismatch_is_not_verified (test_roi_camera.FocusWBTests.test_wb_readback_mismatch_is_not_verified)
+test_freeze_rotation_zoom_effects_fullscreen_preserve_accepted_frame (test_roi_camera.GeometryTests.test_freeze_rotation_zoom_effects_fullscreen_preserve_accepted_frame)
+test_awb_focus_json_compatibility (test_roi_camera.OutputTests.test_awb_focus_json_compatibility)
+test_failed_publication_rolls_back_old_trio (test_roi_camera.OutputTests.test_failed_publication_rolls_back_old_trio)
+test_force_replaces_consistent_trio (test_roi_camera.OutputTests.test_force_replaces_consistent_trio)
+test_legacy_cancel_preserves_old_trio (test_roi_camera.OutputTests.test_legacy_cancel_preserves_old_trio)
+test_legacy_selector_failure_preserves_old_trio (test_roi_camera.OutputTests.test_legacy_selector_failure_preserves_old_trio)
+test_legacy_subprocess_uses_selected_schema_and_publishes_matching_gray_trio (test_roi_camera.OutputTests.test_legacy_subprocess_uses_selected_schema_and_publishes_matching_gray_trio)
+test_no_force_preserves_all_files (test_roi_camera.OutputTests.test_no_force_preserves_all_files)
+test_racing_output_creation_not_overwritten (test_roi_camera.OutputTests.test_racing_output_creation_not_overwritten)
+test_trio_and_three_json_consumers (test_roi_camera.OutputTests.test_trio_and_three_json_consumers)
+test_write_failure_preserves_old_trio (test_roi_camera.OutputTests.test_write_failure_preserves_old_trio)
+test_main_live_success_and_release (test_roi_camera.MainTests.test_main_live_success_and_release)
+v0.1.1:n ja v0.1.2:n virhetapaukset samat: True
+
+rpi_timelapse.log
+Ran 11 tests in 0.303s
+FAILED (failures=1, errors=1)
+test_same_request_metadata_and_preview_isolation (test_tlcam_rpi.TimelapseTests.test_same_request_metadata_and_preview_isolation)
+test_fake_request_capture_motion_and_release (test_tlcam_rpi.TimelapseTests.test_fake_request_capture_motion_and_release)
+v0.1.1:n ja v0.1.2:n virhetapaukset samat: True
+
+test_common_helpers.log
+Ran 5 tests in 0.812s
+OK
+v0.1.1:n ja v0.1.2:n virhetapaukset samat: True
+
+test_exposure_readbacks.log
+Ran 5 tests in 0.035s
+OK
+v0.1.1:n ja v0.1.2:n virhetapaukset samat: True
+
+test_shared_architecture.log
+Ran 6 tests in 3.283s
+OK
+v0.1.1:n ja v0.1.2:n virhetapaukset samat: True

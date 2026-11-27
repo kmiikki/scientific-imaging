@@ -1,0 +1,99 @@
+{
+  "mgiprofile.py": {},
+  "rgbinfo.py": {},
+  "rgb-iratios.py": {},
+  "rgbratio.py": {},
+  "rgb-scatter.py": {},
+  "rgb-sgraph.py": {},
+  "rgb-der.py": {},
+  "rgb-histograms.py": {},
+  "rgbmean.py": {},
+  "rgbxy.py": {},
+  "rgbxy-iratios.py": {},
+  "rgbxy-peaks.py": {},
+  "rgbxy-masd.py": {},
+  "build_maps.py": {},
+  "imgprof.py": {},
+  "video-rescale.py": {},
+  "video-retime.py": {},
+  "video-timing.py": {},
+  "compare_awb.py": {},
+  "ct-hysteresis-usb.py": {
+    "commands": [
+      "powershell",
+      "ffmpeg"
+    ]
+  },
+  "ct-settling-usb.py": {
+    "commands": [
+      "powershell",
+      "ffmpeg"
+    ]
+  },
+  "ct-sweep-usb.py": {
+    "commands": [
+      "powershell",
+      "ffmpeg"
+    ]
+  },
+  "plot_awb.py": {},
+  "camera-config.py": {},
+  "csv2json.py": {},
+  "camera-usb.py": {
+    "commands": [
+      "powershell",
+      "ffmpeg"
+    ]
+  },
+  "tlcam-usb.py": {
+    "commands": [
+      "powershell",
+      "ffmpeg"
+    ]
+  },
+  "vrecorder-playback.py": {},
+  "vrecorder_le.py": {
+    "commands": [
+      "powershell",
+      "ffmpeg",
+      "ffprobe"
+    ]
+  },
+  "ptbatch.py": {},
+  "ptransform_extended.py": {},
+  "vid2pic.py": {},
+  "roi-info.py": {},
+  "roi-camera-usb.py": {
+    "commands": [
+      "powershell",
+      "ffmpeg"
+    ]
+  },
+  "roi-select-ar.py": {},
+  "roi-select.py": {},
+  "roiapps.py": {},
+  "roi-autocrop.py": {},
+  "roi-crop.py": {},
+  "roi-ini2json.py": {},
+  "roi-margins.py": {},
+  "roi-pad-v2.py": {},
+  "rgbsplit.py": {},
+  "rgbcombine.py": {},
+  "bw-rgbsplit.py": {},
+  "bw-rgbcombine.py": {},
+  "grayness.py": {},
+  "calen.py": {},
+  "calscale.py": {},
+  "pitch.py": {},
+  "levels-batch.py": {},
+  "resize-batch.py": {},
+  "pics2png.py": {},
+  "frame2images.py": {},
+  "fiberangle.py": {},
+  "testlines.py": {},
+  "filesampler.py": {},
+  "awbgains-hypom.py": {},
+  "awbgains-ksanalysis.py": {},
+  "awbgains-normality.py": {},
+  "awbgains-plotter.py": {}
+}

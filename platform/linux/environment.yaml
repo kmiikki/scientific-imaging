@@ -1,0 +1,17 @@
+
+name: superres-test
+channels:
+  - conda-forge
+channel_priority: strict
+dependencies:
+  - python=3.11
+  - numpy>=2.0
+  - pytest>=7.0
+  # Optional for local previews (comment in if needed)
+  # - opencv
+  # Optional: faster FFTs via FFTW backend (NumPy uses pocketfft by default)
+  # - pyfftw
+  # Optional CLI utils for quick checks
+  # - pip
+  # - pip:
+  #     - pytest-benchmark

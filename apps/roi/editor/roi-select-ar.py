@@ -29,6 +29,13 @@ The program uses roi_common.py for roi.json compatibility.
 from __future__ import annotations
 
 # Resolve shared helpers relative to the source/payload, including symlinked commands.
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--version"]:
+        print("roi-select-ar.py 0.16")
+        raise SystemExit(0)
+
 from pathlib import Path as _ModulePath
 import sys as _module_sys
 _shared_modules = _ModulePath(__file__).resolve().parents[3] / "shared" / "usb-tools" / "camera_tests_10"

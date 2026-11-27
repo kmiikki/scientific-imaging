@@ -68,7 +68,7 @@ def _to_float01(img: NDArray) -> Array:
         return img.astype(np.float32) / 65535.0
     arr = img.astype(np.float32)
     if arr.max() > 1.0 + 1e-6:  # scale values outside [0,1]
-        ptp = max(arr.ptp(), 1e-12)
+        ptp = max(np.ptp(arr), 1e-12)
         arr = (arr - arr.min()) / ptp
     return arr
 

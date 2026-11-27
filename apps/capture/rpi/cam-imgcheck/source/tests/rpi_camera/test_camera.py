@@ -29,7 +29,8 @@ CAMERAS = [dict(key='test-hq', name='HQ', model='test-hq', num=7, id='camera-A')
            dict(key='test-af', name='AF', model='test-af', num=3, id='camera-B')]
 MODES = [dict(size=(64, 48), bit_depth=10, fps=60), dict(size=(128, 96), bit_depth=12, fps=30)]
 LC = SimpleNamespace(controls=SimpleNamespace(AfModeEnum=SimpleNamespace(Manual=0, Auto=1, Continuous=2),
-                                             AfStateEnum=SimpleNamespace(Idle=0, Focused=2)))
+                                             AfStateEnum=SimpleNamespace(Idle=0, Scanning=1, Focused=2, Failed=3),
+                                             AfTriggerEnum=SimpleNamespace(Start=0, Cancel=1)))
 
 
 class FakeRequest:
@@ -73,11 +74,15 @@ class FakeCamera:
         self.array_error = False
         self.metadata_override = {}
         self.af_success = True
-        self.af_search = False
+        self.af_prepare = []
+        self.af_scan = None
+        self.af_frames = []
+        self.af_reports_mode = True
+        self.af_metadata = {'AfState': 0}
+        self.af_transitions = []
         self.timestamp = time.monotonic_ns()+10_000_000_000
         self.bad_geometry = False
         self.wait_error = False
-        self.af_job = object()
 
     def create_still_configuration(self, **kwargs):
         self.created = deepcopy(kwargs)
@@ -95,22 +100,28 @@ class FakeCamera:
     def set_controls(self, controls):
         self.history.append(deepcopy(controls))
         self.controls.update(controls)
-        if controls.get('AfMode') == 0:
-            self.af_search = False
+        enums = LC.controls
+        trigger = controls.get('AfTrigger')
+        if trigger is not None:
+            self.af_transitions.append((trigger, len(self.requests)))
+        if trigger == enums.AfTriggerEnum.Cancel:
+            self.af_metadata = {'AfState': enums.AfStateEnum.Idle}
+            self.af_frames = list(self.af_prepare)
+        elif trigger == enums.AfTriggerEnum.Start:
+            final = enums.AfStateEnum.Focused if self.af_success else enums.AfStateEnum.Failed
+            self.af_frames = list(self.af_scan) if self.af_scan is not None else [
+                {'AfState': enums.AfStateEnum.Scanning}, {'AfState': final}]
+        elif controls.get('AfMode') == enums.AfModeEnum.Manual:
+            self.af_frames = []
+            self.af_metadata = {'AfState': enums.AfStateEnum.Idle}
 
     def start(self, **kwargs):
         self.started = True
-
-    def autofocus_cycle(self, **kwargs):
-        self.af_search = True
-        return self.af_job
 
     def capture_request(self, **kwargs):
         return object()
 
     def wait(self, job, timeout):
-        if job is self.af_job:
-            return self.af_success
         if self.wait_error:
             raise TimeoutError('mock timeout')
         self.timestamp += 100_000_000
@@ -121,7 +132,14 @@ class FakeCamera:
             FrameDuration=33333, ScalerCrop=(16, 8, 128, 96), SensorTemperature=69.,
             TestPixel=(len(self.requests)+20) % 250)
         if self.af:
-            metadata.update(LensPosition=self.controls.get('LensPosition', .9704), AfState=2 if self.af_search else 0)
+            if self.af_frames:
+                self.af_metadata = self.af_frames.pop(0)
+                if isinstance(self.af_metadata, Exception):
+                    raise self.af_metadata
+            if self.af_reports_mode:
+                metadata['AfMode'] = self.controls.get('AfMode', 0)
+            metadata['LensPosition'] = self.controls.get('LensPosition', .9704)
+            metadata.update(self.af_metadata)
         metadata.update(self.metadata_override)
         request = FakeRequest(self, metadata)
         self.requests.append(request)
@@ -340,12 +358,12 @@ class Tests(unittest.TestCase):
         self.assertFalse(any(item.get('AfMode') == 0 for item in fake.history[before:]))
         self.assertFalse(cap.focus_state['verified'])
         fake.af_success = True
-        fake.metadata_override['AfState'] = 0
+        fake.af_scan = [{'AfState': 1}, {'AfState': 0}]
         before = len(fake.history)
         with self.assertRaisesRegex(RuntimeError, 'NOT locked'):
             cap.set_focus('af-lock')
         self.assertFalse(any(item.get('AfMode') == 0 for item in fake.history[before:]))
-        fake.metadata_override.clear()
+        fake.af_scan = None
         original_set_controls = fake.set_controls
         def wrong_manual_readback(controls):
             original_set_controls(controls)

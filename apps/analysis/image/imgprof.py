@@ -27,6 +27,13 @@ Usage
                     [--batch-csv results/batch_summary.csv]
 """
 
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--version"]:
+        print("imgprof.py 1.0.0")
+        raise SystemExit(0)
+
 from pathlib import Path
 import argparse
 import numpy as np

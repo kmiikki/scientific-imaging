@@ -6,7 +6,7 @@ vid2pic.py
 Extract video frames and timing data.
 
 Default:
-    images + PTS + log
+    images + PTS + canonical CSV + log
 
 -a / --extract-all:
     images + PTS + canonical CSV + log
@@ -22,13 +22,19 @@ Requires:
     ffprobe
 
 Shared helpers:
-    video_pts.py   (PTS generation/parsing)
     video_time.py  (absolute epoch start time)
 """
 
 from __future__ import annotations
 
 # Resolve shared helpers relative to the source/payload, including symlinked commands.
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--version"]:
+        print("vid2pic.py 1.2.1")
+        raise SystemExit(0)
+
 from pathlib import Path as _ModulePath
 import sys as _module_sys
 _shared_modules = _ModulePath(__file__).resolve().parents[3] / "shared" / "usb-tools" / "camera_tests_10"
@@ -38,6 +44,8 @@ if _shared_modules.is_dir():
 import argparse
 import csv
 from datetime import datetime, timezone
+from decimal import Decimal, localcontext
+from fractions import Fraction
 import json
 from pathlib import Path
 import shutil
@@ -47,7 +55,7 @@ import time
 
 
 PROGRAM = "vid2pic.py"
-VERSION = "1.2"
+VERSION = "1.2.1"
 
 FRAMES_DIR = "img"
 DEFAULT_EXT = ".jpg"
@@ -160,43 +168,48 @@ def ffprobe_metadata(video: Path, ffprobe: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# PTS (shared helper)
+# Exact presentation timestamps
 # ---------------------------------------------------------------------------
 
-def _load_video_pts_helper():
+def source_timestamps(video: Path, ffprobe: str) -> tuple[list[int], Fraction]:
+    result = run_command([
+        ffprobe, "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=time_base:frame=pts", "-of", "json", str(video),
+    ], capture=True)
+    data = json.loads(result.stdout)
     try:
-        from video_pts import generate_pts_file, read_pts_file
-    except Exception as exc:
-        raise Vid2PicError(f"video_pts.py unavailable: {exc}") from exc
-    return generate_pts_file, read_pts_file
+        base = Fraction(data["streams"][0]["time_base"])
+        if base <= 0:
+            raise ValueError
+    except (IndexError, KeyError, ValueError, ZeroDivisionError) as exc:
+        raise Vid2PicError("No valid time base for video stream v:0.") from exc
+    ticks = []
+    for number, frame in enumerate(data.get("frames", []), start=1):
+        value = frame.get("pts")
+        if type(value) is not int:
+            raise Vid2PicError(f"Video stream v:0, frame {number}: missing original integer PTS.")
+        ticks.append(value)
+    if not ticks:
+        raise Vid2PicError("No decoded frames with original PTS in video stream v:0.")
+    return ticks, base
 
 
-def generate_pts(video: Path, pts_path: Path, ffmpeg: str, force: bool) -> None:
-    if pts_path.exists() and not force:
-        answer = input(
-            f"{pts_path.name} exists. Overwrite? [y/N]: "
-        ).strip().lower()
+def write_source_pts(path: Path, ticks: list[int], base: Fraction, *, force: bool) -> None:
+    overwrite = force
+    if path.exists() and not force:
+        answer = input(f"{path.name} exists. Overwrite? [y/N]: ").strip().lower()
         if answer not in {"y", "yes"}:
             raise Vid2PicError("PTS overwrite cancelled.")
-
-    generate_pts_file, _ = _load_video_pts_helper()
-    try:
-        generate_pts_file(
-            video,
-            pts_path,
-            ffmpeg_executable=ffmpeg,
-            overwrite=force or pts_path.exists(),
-        )
-    except Exception as exc:
-        raise Vid2PicError(str(exc)) from exc
-
-
-def parse_pts_file(pts_path: Path) -> list[int]:
-    _, read_pts_file = _load_video_pts_helper()
-    try:
-        return read_pts_file(pts_path)
-    except Exception as exc:
-        raise Vid2PicError(str(exc)) from exc
+        overwrite = True
+    # Timecode v2 stores decimal milliseconds. Exact rational values are also
+    # published as integer source_pts and time_base in every companion CSV.
+    with path.open("w" if overwrite else "x", encoding="utf-8") as file, localcontext() as ctx:
+        ctx.prec = 50
+        file.write("# timecode format v2\n")
+        for tick in ticks:
+            ms = Decimal(tick * 1000 * base.numerator) / base.denominator
+            value = format(ms, "f")
+            file.write((value.rstrip("0").rstrip(".") if "." in value else value) + "\n")
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +263,9 @@ def iso_from_epoch_us(epoch_us: int) -> str:
 
 def write_canonical_csv(
     csv_path: Path,
-    pts_us: list[int],
+    ticks: list[int],
+    time_base: Fraction,
+    image_ext: str,
     start_epoch_us: int | None,
     *,
     force: bool,
@@ -262,7 +277,8 @@ def write_canonical_csv(
         if answer not in {"y", "yes"}:
             raise Vid2PicError("CSV overwrite cancelled.")
 
-    first_pts = pts_us[0]
+    digits = len(str(len(ticks)))
+    base_text = f"{time_base.numerator}/{time_base.denominator}"
 
     try:
         with csv_path.open("w", encoding="utf-8", newline="") as f:
@@ -273,12 +289,15 @@ def write_canonical_csv(
                 "time",
                 "cycle",
                 "delta_s",
+                "frame_file",
+                "source_pts",
+                "time_base",
             ])
 
             previous_rel_us = None
 
-            for index, absolute_pts_us in enumerate(pts_us, start=1):
-                rel_us = absolute_pts_us - first_pts
+            for index, tick in enumerate(ticks, start=1):
+                rel_us = round((tick - ticks[0]) * time_base * 1_000_000)
 
                 if start_epoch_us is not None:
                     epoch_us = start_epoch_us + rel_us
@@ -303,6 +322,9 @@ def write_canonical_csv(
                     time_s,
                     index,
                     delta_s,
+                    f"{FRAMES_DIR}/frame{index:0{digits}d}{image_ext}" if image_ext else "",
+                    tick,
+                    base_text,
                 ])
 
                 previous_rel_us = rel_us
@@ -432,7 +454,7 @@ def build_parser():
         "-a",
         "--extract-all",
         action="store_true",
-        help="extract images and write PTS + canonical CSV",
+        help="extract images and write PTS + canonical CSV (default, retained for compatibility)",
     )
     mode.add_argument(
         "-p",
@@ -483,7 +505,6 @@ def main(argv=None) -> int:
 
     ext = ".png" if args.png else DEFAULT_EXT
     make_images = not args.pts_only
-    make_csv = args.extract_all or args.pts_only
 
     cwd = Path.cwd()
     frames_dir = cwd / FRAMES_DIR
@@ -509,8 +530,7 @@ def main(argv=None) -> int:
     print(f"Video:   {video}")
     print(f"Mode:    {mode_name}")
     print(f"PTS:     {pts_path}")
-    if make_csv:
-        print(f"CSV:     {csv_path}")
+    print(f"CSV:     {csv_path}")
     if make_images:
         print(f"Images:  {frames_dir} ({ext})")
     print(f"Log:     {log_path}")
@@ -524,7 +544,7 @@ def main(argv=None) -> int:
     log.add("mode", mode_name)
     log.add("image_format", ext if make_images else "none")
     log.add("pts_file", pts_path.name)
-    log.add("csv_file", csv_path.name if make_csv else "none")
+    log.add("csv_file", csv_path.name)
     log.add("frames_directory", FRAMES_DIR if make_images else "none")
     log.add("start_offset_s", f"{args.start_offset:+.6f}")
     log.add("ffmpeg", get_program_version(ffmpeg))
@@ -559,92 +579,86 @@ def main(argv=None) -> int:
         log.add("")
 
         print("Generating PTS...")
-        generate_pts(video, pts_path, ffmpeg, args.force)
-        pts_us = parse_pts_file(pts_path)
+        ticks, time_base = source_timestamps(video, ffprobe)
+        print(f"PTS frames: {len(ticks)}")
+        log.add("pts_frame_count", len(ticks))
+        log.add("source_time_base", time_base)
+        log.add("source_first_pts", ticks[0])
+        log.add("source_last_pts", ticks[-1])
+        log.add("pts_first_us", round(ticks[0] * time_base * 1_000_000))
+        log.add("pts_last_us", round(ticks[-1] * time_base * 1_000_000))
+        if meta["frame_count"] is not None and meta["frame_count"] != len(ticks):
+            raise Vid2PicError(f"Frame-count mismatch: ffprobe={meta['frame_count']}, PTS={len(ticks)}")
+        write_source_pts(pts_path, ticks, time_base, force=args.force)
 
-        print(f"PTS frames: {len(pts_us)}")
-        log.add("pts_frame_count", len(pts_us))
-        log.add("pts_first_us", pts_us[0])
-        log.add("pts_last_us", pts_us[-1])
+        print("")
+        print("Resolving video start time...")
+        start_result, start_warning = resolve_start_time(
+            video,
+            args.start_offset,
+        )
 
-        if meta["frame_count"] is not None and meta["frame_count"] != len(pts_us):
-            warning = (
-                f"Frame-count mismatch: ffprobe={meta['frame_count']}, "
-                f"PTS={len(pts_us)}"
+        start_epoch_us = None
+
+        if start_result is not None:
+            selected = getattr(start_result, "selected", None)
+            if selected is not None:
+                log.add("start_time_source", selected.source)
+                log.add("start_time_raw", selected.iso8601)
+                log.add("start_time_raw_epoch_us", selected.epoch_us)
+
+            log.add(
+                "start_time_adjusted",
+                getattr(start_result, "adjusted_iso8601", None),
             )
-            print(f"Warning: {warning}")
-            log.add("warning", warning)
-
-        start_result = None
-        start_warning = None
-
-        if make_csv:
-            print("")
-            print("Resolving video start time...")
-            start_result, start_warning = resolve_start_time(
-                video,
-                args.start_offset,
+            log.add(
+                "start_time_adjusted_epoch_us",
+                getattr(start_result, "adjusted_epoch_us", None),
             )
 
-            start_epoch_us = None
-
-            if start_result is not None:
-                selected = getattr(start_result, "selected", None)
-                if selected is not None:
-                    log.add("start_time_source", selected.source)
-                    log.add("start_time_raw", selected.iso8601)
-                    log.add("start_time_raw_epoch_us", selected.epoch_us)
-
+            candidates = getattr(start_result, "candidates", ())
+            for i, candidate in enumerate(candidates, start=1):
                 log.add(
-                    "start_time_adjusted",
-                    getattr(start_result, "adjusted_iso8601", None),
-                )
-                log.add(
-                    "start_time_adjusted_epoch_us",
-                    getattr(start_result, "adjusted_epoch_us", None),
-                )
-
-                candidates = getattr(start_result, "candidates", ())
-                for i, candidate in enumerate(candidates, start=1):
-                    log.add(
-                        f"start_candidate_{i}",
-                        (
-                            f"{candidate.source} | "
-                            f"trusted={candidate.trusted_for_epoch} | "
-                            f"priority={candidate.priority} | "
-                            f"{candidate.iso8601 or candidate.raw_value}"
-                        ),
-                    )
-
-                start_epoch_us = getattr(
-                    start_result,
-                    "adjusted_epoch_us",
-                    None,
+                    f"start_candidate_{i}",
+                    (
+                        f"{candidate.source} | "
+                        f"trusted={candidate.trusted_for_epoch} | "
+                        f"priority={candidate.priority} | "
+                        f"{candidate.iso8601 or candidate.raw_value}"
+                    ),
                 )
 
-            if start_warning:
-                print(f"Warning: {start_warning}")
-                log.add("warning", start_warning)
-
-            if start_epoch_us is not None:
-                print(f"Start epoch us: {start_epoch_us}")
-            else:
-                print("Start epoch us: unavailable")
-                print(
-                    "CSV will contain relative time/cycle/delta_s, "
-                    "but ts_iso and timestamp will be empty."
-                )
-
-            print("Writing canonical CSV...")
-            write_canonical_csv(
-                csv_path,
-                pts_us,
-                start_epoch_us,
-                force=args.force,
+            start_epoch_us = getattr(
+                start_result,
+                "adjusted_epoch_us",
+                None,
             )
+
+        if start_warning:
+            print(f"Warning: {start_warning}")
+            log.add("warning", start_warning)
+
+        if start_epoch_us is not None:
+            print(f"Start epoch us: {start_epoch_us}")
+        else:
+            print("Start epoch us: unavailable")
+            print(
+                "CSV will contain relative time/cycle/delta_s, "
+                "but ts_iso and timestamp will be empty."
+            )
+
+        print("Writing canonical CSV...")
+        write_canonical_csv(
+            csv_path,
+            ticks,
+            time_base,
+            ext if make_images else "",
+            start_epoch_us,
+            force=args.force,
+        )
 
         if make_images:
-            frame_count = len(pts_us)
+            frame_count = len(ticks)
             digits = max(1, len(str(frame_count)))
 
             print("")
@@ -663,13 +677,8 @@ def main(argv=None) -> int:
             log.add("image_count", extracted)
             log.add("image_digits", digits)
 
-            if extracted != len(pts_us):
-                warning = (
-                    f"Image/PTS count mismatch: images={extracted}, "
-                    f"PTS={len(pts_us)}"
-                )
-                print(f"Warning: {warning}")
-                log.add("warning", warning)
+            if extracted != len(ticks):
+                raise Vid2PicError(f"Image/PTS count mismatch: images={extracted}, PTS={len(ticks)}")
 
         elapsed = time.perf_counter() - start_perf
         log.add("")

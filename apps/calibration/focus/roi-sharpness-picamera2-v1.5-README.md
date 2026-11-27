@@ -1,8 +1,8 @@
-# ROI Sharpness — Picamera2 v1.4
+# ROI Sharpness — Picamera2 1.5
 
 **Date:** 2026-10-22<br>
 **Target:** Raspberry Pi 5, Raspberry Pi OS Trixie, `/opt/rpi/bin/python` (3.13), IMX708 Wide NoIR (`--camera 1`).<br>
-**Status:** Python compilation and offline self-tests PASS; **v1.4 has not yet been exercised on the physical camera**. Previous v1.2 was exercised successfully. Based on v1.3.
+**Current version: 1.5.** This version retires the explicit legacy INI reader. The focus metrics, camera controls and JSON geometry follow the validated 1.4 implementation.
 
 ## What's new in v1.4
 
@@ -33,7 +33,7 @@
 | Exit | `ESC` in preview or `Ctrl+C` in SSH terminal |
 | Optional hysteresis with `F` | `--hysteresis` (off by default) |
 
-At startup the **manual ROI is active by default**, preserving v1.3 behavior. The default manual ROI is central 50% × 50%, unless `--roi X,Y,W,H` or an explicitly supplied `--roi-ini FILE` sets it. `roi.ini` is legacy and is **not automatically discovered** in v1.4. For the shared workflow use `roi.json`.
+The active ROI starts in manual mode. It is the central 50% × 50% unless `--roi X,Y,W,H` selects a normalized rectangle. Use `--roi-file /path/to/roi.json` and press R to activate an existing ROI JSON. Use `roi-ini2json.py` before loading a historical rectangle. The [migration notes](../../../docs/testing/PRE_RELEASE.md#roi-migration) show how to preserve a legacy normalized rectangle.
 
 ## C–P–GP directory example
 
@@ -96,7 +96,7 @@ roi-sharpness-rpi.py \
     --scan-min 0 --scan-max 10 \
     --samples 5 --settle-s 0.3 \
     --precision-points 11 \
-    --csv focus-test-v1.4.csv
+    --csv focus-test.csv
 ```
 
 Press `R` in the OpenCV window to select the found `roi.json`; press `R` again to return to the previous manual ROI. If you draw a fresh rectangle, the active ROI is manual immediately. The JSON file remains intact. To supply a file directly, add `--roi-file /path/to/roi.json`.
@@ -107,7 +107,7 @@ If you use a different capture size with identical aspect ratio, add `--roi-rela
 
 The `--self-test` includes: native Laplacian test, three-stage focus sweep, opt-in hysteresis, ROI reporter, C–P–GP precedence, schema and inclusive coordinate checks, exact-resolution rejection, opt-in relative mapping, aspect-ratio mismatch rejection, an in-memory `R` toggle / manual-drag state test, and green/cyan outline pixel checks.
 
-**Physical IMX708 acceptance (not yet performed for v1.4):**
+**Physical IMX708 acceptance procedure:**
 
 1. Place a valid *1920×1080* shared `roi.json` in C, P or GP and start with `--width 1920 --height 1080`.
 2. Confirm the initial ROI source is manual, `R` activates cyan file ROI; `R` again restores green manual ROI.

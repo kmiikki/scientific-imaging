@@ -1100,6 +1100,72 @@ class PicameraCapture:
         finally:
             self.operation_active = False
 
+    def _af_frames(self, after_ns, deadline):
+        """Read individual post-control requests without skipping transient AF states."""
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ROICameraError("Timed out waiting for autofocus metadata")
+            job = self.picam.capture_request(wait=False, flush=after_ns)
+            try:
+                request = self.picam.wait(job, timeout=remaining)
+            except TimeoutError:
+                self.picam.cancel_all_and_flush()
+                raise ROICameraError("Timed out waiting for an autofocus frame")
+            try:
+                md = request.get_metadata()
+            finally:
+                request.release()
+            self.last_observed_metadata = md
+            timestamp, exposure = md.get("SensorTimestamp"), md.get("ExposureTime")
+            if not _finite(timestamp) or not _finite(exposure) or exposure <= 0:
+                raise ROICameraError("Missing autofocus frame timing")
+            if timestamp - exposure * 1000 < after_ns or (
+                    self.last_timestamp is not None and timestamp <= self.last_timestamp):
+                continue
+            self.last_timestamp = timestamp
+            if md.get("AfState") is None:
+                raise ROICameraError("Missing AfState in autofocus frame")
+            yield md
+
+    def _single_focus_search(self):
+        from libcamera import controls
+
+        if not self.started or "AfTrigger" not in self.controls:
+            raise ROICameraError("Single autofocus requires a running camera with AfTrigger")
+        mode = controls.AfModeEnum.Auto
+        state = controls.AfStateEnum
+        deadline = time.monotonic() + max(30.0, 4 * self.timeout)
+        # Auto/Cancel separates this search from a continuous scan already in flight.
+        self.picam.set_controls({"AfMode": mode, "AfTrigger": controls.AfTriggerEnum.Cancel})
+        idle_frames = 0
+        for md in self._af_frames(time.monotonic_ns(), deadline):
+            if md["AfState"] == state.Idle and md.get("AfMode", mode) == mode:
+                idle_frames += 1
+                if idle_frames == 3:
+                    break
+            else:
+                idle_frames = 0
+
+        self.picam.set_controls({"AfTrigger": controls.AfTriggerEnum.Start})
+        scan_timestamp = None
+        for md in self._af_frames(time.monotonic_ns(), deadline):
+            observed = md["AfState"]
+            if md.get("AfMode", mode) != mode:
+                raise ROICameraError("Camera left Auto mode during single autofocus")
+            if observed == state.Failed or (scan_timestamp is not None and observed == state.Idle):
+                raise ROICameraError(f"AF search failed (AfState={observed}); focus is NOT locked")
+            if observed == state.Scanning and scan_timestamp is None:
+                scan_timestamp = md["SensorTimestamp"]
+            if scan_timestamp is not None and observed == state.Focused:
+                # Read the lens position from the request that actually completed the scan.
+                position = md.get("LensPosition")
+                if not _finite(position):
+                    raise ROICameraError("Focused frame has no valid LensPosition; focus is NOT locked")
+                _checked(position, _bounds(self.controls, "LensPosition"), "AF LensPosition readback")
+                return {"scan_started_ns": scan_timestamp, "focused_ns": md["SensorTimestamp"],
+                        "af_state": int(observed), "lens_position": position}
+
     def _set_focus(self, method, position=None, *, verify=True, distance=None):
         if not self.af_supported:
             raise ROICameraError("camera has no AF/LensPosition support")
@@ -1111,49 +1177,26 @@ class PicameraCapture:
             self.focus_state = {"supported": True, "mode": "auto", "method": "continuous",
                                 "requested_lens_position": None, "af_search_success": None,
                                 "verified": False}
-        elif method in ("value", "distance", "af-lock"):
-            limits = _bounds(self.controls, "LensPosition")
+        elif method in ("value", "distance", "af-lock", "single"):
+            search = None
             if method in ("value", "distance"):
                 if position is None:
                     raise ROICameraError("manual focus requires LensPosition")
-                _checked(position, limits, "LensPosition")
+                _checked(position, _bounds(self.controls, "LensPosition"), "LensPosition")
                 target = float(position)
             else:
-                if not self.started or "AfTrigger" not in self.controls:
-                    raise ROICameraError("AF lock requires a running camera with AfTrigger")
                 self.focus_target = None
-                self.focus_state = {"supported": True, "mode": "manual", "method": method,
-                                    "requested_lens_position": None, "af_search_success": None,
-                                    "verified": False}
-                try:
-                    job = self.picam.autofocus_cycle(wait=False)
-                    success = self.picam.wait(job, timeout=max(30.0, 4 * self.timeout))
-                except Exception as exc:
-                    self.focus_state["af_search_success"] = False
-                    self._record_checks([_check("AutofocusCycle", True, None,
-                                               {"timeout_seconds": max(30.0, 4 * self.timeout)}, False,
-                                               str(exc), mode="auto-search")], None, 0)
-                    raise ROICameraError(f"AF search failed; focus is NOT locked: {exc}") from exc
-                self.focus_state["af_search_success"] = bool(success)
-                self._record_checks([_check("AutofocusCycle", True, bool(success), None, bool(success),
-                                           "AF algorithm reported success" if success else "AF algorithm reported failure",
-                                           mode="auto-search")], None, 0)
-                if not success:
-                    raise ROICameraError("AF search failed; focus is NOT locked")
-                self._changed()
-                self.read(record_preview=False)
-                target = self.metadata.get("LensPosition")
-                search_ok = self.metadata.get("AfState") == lc_controls.AfStateEnum.Focused
-                self._record_checks([_check("AfSearchState", int(lc_controls.AfStateEnum.Focused),
-                                           self.metadata.get("AfState"), {"absolute": 0}, search_ok,
-                                           "AF search reported Focused" if search_ok else "search did not report Focused",
-                                           mode="auto-search"),
-                                     _check("AfSearchLensPosition", {"within_camera_limits": limits}, target,
-                                            {"absolute": 0}, _finite(target) and limits[0] <= target <= limits[1],
-                                            "finite in-range position required for lock", mode="auto-search")], None, 0)
-                if (target is None or self.metadata.get("AfState") != lc_controls.AfStateEnum.Focused):
-                    raise ROICameraError("AF did not provide focused LensPosition metadata; focus is NOT locked")
-                _checked(float(target), limits, "AF LensPosition readback")
+                self.focus_state = {"supported": True, "mode": "auto", "method": method,
+                                    "requested_lens_position": None, "lock_target": None,
+                                    "af_search_success": False, "verified": False}
+                search = self._single_focus_search()
+                target = search["lens_position"]
+                self.focus_state.update(af_search_success=True, search=search)
+                if method == "single":
+                    self._changed()
+                    if verify:
+                        self.read(record_preview=False)
+                    return
             self.picam.set_controls({"AfMode": lc_controls.AfModeEnum.Manual, "LensPosition": target})
             self.focus_target = target
             self.focus_state = {"supported": True, "mode": "manual", "method": method,
@@ -1162,6 +1205,8 @@ class PicameraCapture:
                                 "lock_target": target,
                                 "af_search_success": True if method == "af-lock" else None,
                                 "verified": False}
+            if search is not None:
+                self.focus_state["search"] = search
         else:
             raise ROICameraError(f"unknown AF method: {method}")
         self._changed()

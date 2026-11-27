@@ -1,0 +1,107 @@
+{
+  "source_archive_sha256": "c190f25d702a9d6a6921367c55411792ba96619231c5000f24b988086891cf4f",
+  "original_member_sha256": {
+    "ptransform_extended.py": "d10efd2847d3143ea7eac69d1ad67db922d2d6914d508973995d0ed42e9cea99",
+    "perspective_core.py": "64e818e3ed77a2c24116daa09be61fc39c4b5b0eb6df80852087ad6ae6829b44",
+    "ptbatch.py": "db04f656d42a9d89d2bcacb12040ee43e51f0b3e928a24e1503ef59ef1b7b668",
+    "README.md": "81e0825ba539f146fceab082cff8f858de4c94f7d2b4aa1692f146575d4a8d00"
+  },
+  "calibration": {
+    "schema_version": 2,
+    "source_image_size_px": [
+      240,
+      160
+    ],
+    "reference_corners_px_TL_TR_BR_BL": [
+      [
+        30.25,
+        25.5
+      ],
+      [
+        205.5,
+        25.5
+      ],
+      [
+        205.5,
+        130.25
+      ],
+      [
+        30.25,
+        130.25
+      ]
+    ],
+    "reference_grid": {
+      "cells_x": 8,
+      "cells_y": 5,
+      "cell_width": 10.0,
+      "cell_height": 10.0,
+      "width": 80.0,
+      "height": 50.0,
+      "unit": "mm"
+    },
+    "grid_detection": {
+      "roi_only": true,
+      "boundary_lines_included": true,
+      "estimated": {
+        "x": {
+          "cells": null,
+          "reliable": false
+        },
+        "y": {
+          "cells": null,
+          "reliable": false
+        }
+      },
+      "accepted_automatic": false
+    },
+    "transformation": {
+      "mode": "extended",
+      "output_size_px": [
+        320,
+        224
+      ],
+      "output_homography": [
+        [
+          1.3316046746606294,
+          3.838985549531495e-17,
+          0.2659048084712819
+        ],
+        [
+          5.765902193193763e-17,
+          1.392384959631714,
+          0.08215071261826747
+        ],
+        [
+          4.86534255584662e-19,
+          -2.1121734018390735e-35,
+          1.0
+        ]
+      ]
+    },
+    "lens_distortion_correction": false,
+    "reference_image": "rectified-grid-reference.png"
+  },
+  "reference_size_px": [
+    208,
+    130
+  ],
+  "reference_homography": [
+    [
+      1.181169757489301,
+      0.0,
+      -35.730385164051356
+    ],
+    [
+      0.0,
+      1.2315035799522673,
+      -31.403341288782816
+    ],
+    [
+      -0.0,
+      -0.0,
+      1.0
+    ]
+  ],
+  "rectified_bgr_sha256": "1eac81dca23715ec35b345dbd0e01469289e41dfb28a197147a0f836f772c63c",
+  "reference_bgr_sha256": "530c9cbfb2622bc55b1e7263a79dec1cfa90bbb462d8993e66ccd4e15abbcb67"
+}

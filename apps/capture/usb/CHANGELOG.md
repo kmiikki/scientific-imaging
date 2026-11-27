@@ -1,3 +1,8 @@
+# Unreleased
+
+- Report the existing USB Video Recorder version (0.1.0) consistently at
+  startup and in versioned diagnostic messages.
+
 # VRECORDER Full v3 finalization optimization v1.0 (2026-10-25, working tree)
 
 - Reuse deterministic native CRC/decode results only within one locked publication

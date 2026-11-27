@@ -1,10 +1,10 @@
 # Raspberry Pi calibration applications
 
-The standalone Picamera2 applications are imported without source changes:
+The standalone Picamera2 calibration applications are:
 
 - **Optimal AWB v0.4.2:** [usage](awb/README-rpi.md),
   [upstream validation history](awb/README-rpi.md).
-- **ROI Sharpness v1.4:** [usage and hardware acceptance checklist](focus/roi-sharpness-picamera2-v1.4-README.md).
+- **ROI Sharpness 1.5:** [usage and hardware acceptance checklist](focus/roi-sharpness-picamera2-v1.5-README.md).
 
 Use these applications independently of the USB calibration tools. Their ROI
 implementations remain application-local; neither uses the repository's
@@ -43,22 +43,23 @@ From the repository root, these commands do not access the camera:
 /opt/rpi/bin/python apps/calibration/awb/awbgains-rpi.py --version
 /opt/rpi/bin/python apps/calibration/awb/awbgains-rpi.py --self-test
 /opt/rpi/bin/python apps/calibration/focus/roi-sharpness-rpi.py --help
+/opt/rpi/bin/python apps/calibration/focus/roi-sharpness-rpi.py --version
 /opt/rpi/bin/python apps/calibration/focus/roi-sharpness-rpi.py --self-test
 ```
 
-Without `--help`, `--version` (AWB only), or `--self-test`, the main programs
+Without `--help`, `--version`, or `--self-test`, the main programs
 open the selected camera. Camera operation requires a separate hardware check.
 Follow the application usage documents when that check is authorized. With
 `/opt/scientific-imaging` on PATH in the activated environment, the installed
-commands are `awbgains-rpi.py` and `roi-sharpness-rpi.py`. No CLI flags or
-defaults were changed during packaging.
+commands are `awbgains-rpi.py` and `roi-sharpness-rpi.py`. ROI Sharpness 1.5 accepts ROI JSON or normalized manual coordinates. Use the
+converter for legacy INI files.
 
 Neither program changes the operator's working directory. Automatic `roi.json`
 lookup starts at the **current working directory**, then its parent and
 grandparent, not at the script directory. The nearest file wins even when invalid.
 `--roi-file` selects a file explicitly. JSON input is read-only; manual ROI is
 active initially. Resolution changes require explicit `--roi-relative` and the
-same source/target aspect ratio. Focus accepts legacy INI only via `--roi-ini`.
+same source/target aspect ratio. Convert old ROI files with `roi-ini2json.py`.
 
 AWB's `--output` defaults to the current directory. Focus writes per-frame CSV
 only when `--csv` is supplied; relative output paths are relative to the working

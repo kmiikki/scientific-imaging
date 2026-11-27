@@ -1,0 +1,52 @@
+[
+  {
+    "run": "camera-0",
+    "name": "record0001",
+    "frames": 31,
+    "fps": 10.00026334026796,
+    "crc_errors": 0,
+    "sensor_gap_observations": 0,
+    "queue_peak_bytes": 1844777,
+    "status": "completed"
+  },
+  {
+    "run": "camera-1",
+    "name": "record0001",
+    "frames": 31,
+    "fps": 10.000736720938443,
+    "crc_errors": 0,
+    "sensor_gap_observations": 0,
+    "queue_peak_bytes": 1844917,
+    "status": "completed"
+  },
+  {
+    "run": "preview-camera-0",
+    "name": "record0001",
+    "frames": 21,
+    "fps": 10.00028000784022,
+    "crc_errors": 0,
+    "sensor_gap_observations": 0,
+    "queue_peak_bytes": 1844778,
+    "status": "completed"
+  },
+  {
+    "run": "two-clips-ready-camera-0",
+    "name": "first",
+    "frames": 10,
+    "fps": 10.000288897234809,
+    "crc_errors": 0,
+    "sensor_gap_observations": 0,
+    "queue_peak_bytes": 1844803,
+    "status": "completed"
+  },
+  {
+    "run": "two-clips-ready-camera-0",
+    "name": "second",
+    "frames": 10,
+    "fps": 10.000244450419899,
+    "crc_errors": 0,
+    "sensor_gap_observations": 0,
+    "queue_peak_bytes": 922403,
+    "status": "completed"
+  }
+]

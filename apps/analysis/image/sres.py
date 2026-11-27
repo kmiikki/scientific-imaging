@@ -48,7 +48,7 @@ def _to_float01(img: NDArray) -> Array:
     arr = img.astype(np.float32)
     # normalize values outside [0,1]
     if arr.max() > 1.0 + 1e-6:
-        arr = (arr - arr.min()) / max(arr.ptp(), 1e-12)
+        arr = (arr - arr.min()) / max(np.ptp(arr), 1e-12)
     return arr
 
 

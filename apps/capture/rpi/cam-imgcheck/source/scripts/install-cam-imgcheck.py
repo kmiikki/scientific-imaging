@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Install a private copy of the v0.1.2 runtime into a user-specified prefix."""
+"""Install a private copy of the bundled runtime into a user-specified prefix."""
 import argparse
 import os
 from pathlib import Path
+from runpy import run_path
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RPI = Path('apps/capture/rpi')
+VERSION = run_path(str(ROOT/RPI/'imgcheck/__init__.py'))['VERSION']
+RELEASE = f'lib/cam-imgcheck-{VERSION}'
 USB = Path('apps/capture/usb')
 SHARED = Path('shared/usb-tools/camera_tests_10')
 
@@ -30,19 +33,19 @@ def runtime_files():
     yield Path('apps/calibration/focus/roi-sharpness-rpi.py'),Path('roi-sharpness-rpi.py')
 
 
-LAUNCHER = b"""#!/usr/bin/env python3
+LAUNCHER = f"""#!/usr/bin/env python3
 import runpy
 import sys
 from pathlib import Path
-runtime = Path(__file__).resolve().parents[1] / 'lib/cam-imgcheck-0.1.2'
+runtime = Path(__file__).resolve().parents[1] / {RELEASE!r}
 sys.path.insert(0, str(runtime))
 runpy.run_path(str(runtime / 'cam-imgcheck.py'), run_name='__main__')
-"""
+""".encode("utf-8")
 
 
 def install(prefix):
     prefix=prefix.resolve()
-    runtime=prefix/'lib/cam-imgcheck-0.1.2'
+    runtime=prefix/RELEASE
     entry=prefix/'bin/cam-imgcheck.py'
     files={runtime/target:(ROOT/source).read_bytes() for source,target in runtime_files()}
     files[entry]=LAUNCHER

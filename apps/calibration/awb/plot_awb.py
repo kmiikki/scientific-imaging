@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
 """Regenerate AWB plots/statistics from saved records; never opens a camera."""
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--version"]:
+        print("plot_awb.py 1.0.0")
+        raise SystemExit(0)
+
 import argparse
 import csv
 import json

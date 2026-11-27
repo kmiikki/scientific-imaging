@@ -105,6 +105,9 @@ RPiCamApp::RPiCamApp(std::unique_ptr<Options> opts)
 
 RPiCamApp::~RPiCamApp()
 {
+	// The display thread can still return a request after posting Quit.
+	// Join it before reading its counters and stopping the camera.
+	stopPreview();
 	if (!options_->Get().help)
 		LOG(2, "Closing RPiCam application" << "(frames displayed " << preview_frames_displayed_ << ", dropped "
 											<< preview_frames_dropped_ << ")");
@@ -944,7 +947,10 @@ void RPiCamApp::StopCamera()
 
 	// An application might be holding a CompletedRequest, so queueRequest will get
 	// called to delete it later, but we need to know not to try and re-queue it.
-	completed_requests_.clear();
+	{
+		std::lock_guard<std::mutex> lock(completed_requests_mutex_);
+		completed_requests_.clear();
+	}
 
 	msg_queue_.Clear();
 

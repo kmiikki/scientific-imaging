@@ -12,6 +12,13 @@ matching libcamera metadata. The AF sweep is nonblocking with respect to UI.
 """
 from __future__ import annotations
 
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--version"]:
+        print("roi-sharpness-rpi.py 1.5")
+        raise SystemExit(0)
+
 import argparse
 import csv
 import json
@@ -84,28 +91,6 @@ def parse_roi(text: str) -> Roi:
     if not all(math.isfinite(v) for v in values) or min(x, y) < 0 or min(w, h) <= 0 or x + w > 1 or y + h > 1:
         raise ValueError("ROI must lie inside the image and have non-zero area")
     return Roi(x, y, w, h)
-
-
-def parse_legacy_ini(path: Path) -> Roi:
-    """Read original semicolon-separated crop coordinates, not unused roi_* values."""
-    entries: dict[str, float] = {}
-    with path.open(newline="", encoding="utf-8-sig") as f:
-        for row in csv.reader(f, delimiter=";"):
-            if len(row) >= 3 and row[1].strip() in (
-                    "img_x0", "img_x1", "img_y0", "img_y1",
-                    "crop_x0", "crop_x1", "crop_y0", "crop_y1"):
-                entries[row[1].strip()] = float(row[2].strip())
-    ix0 = entries.get("img_x0", 0.0)
-    iy0 = entries.get("img_y0", 0.0)
-    ix1, iy1 = entries["img_x1"], entries["img_y1"]
-    iw, ih = ix1 - ix0, iy1 - iy0
-    if iw <= 0 or ih <= 0:
-        raise ValueError("Invalid original image dimensions in ROI ini")
-    x = (entries.get("crop_x0", ix0) - ix0) / iw
-    y = (entries.get("crop_y0", iy0) - iy0) / ih
-    w = (entries.get("crop_x1", ix1) - entries.get("crop_x0", ix0)) / iw
-    h = (entries.get("crop_y1", iy1) - entries.get("crop_y0", iy0)) / ih
-    return parse_roi(f"{x},{y},{w},{h}")
 
 
 # Shared ROI schema v1.0: image.width/height, roi.absolute inclusive x1/y1,
@@ -504,8 +489,6 @@ class FocusApp:
             self.lens_default = float(default if default is not None else minimum)
         if args.roi is not None:
             self.roi = parse_roi(args.roi)
-        elif args.roi_ini and args.roi_ini.exists():
-            self.roi = parse_legacy_ini(args.roi_ini)
         else:
             self.roi = Roi(.25, .25, .5, .5)
         if self.roi.rect(args.width, args.height)[2] - self.roi.rect(args.width, args.height)[0] < 16 or \
@@ -1080,8 +1063,6 @@ def main():
     p.add_argument("--roi-file", type=Path, help="Explicit roi.json path; otherwise discover C-P-GP (cwd/parent/grandparent)")
     p.add_argument("--roi-relative", action="store_true",
                    help="Opt in to roi.json scaling for exact same-aspect ratios at different resolutions")
-    p.add_argument("--roi-ini", type=Path, default=None,
-                   help="Explicit legacy roi.ini only (no automatic discovery; use roi.json for shared ROI)")
     p.add_argument("--scan-min", type=float, default=0.0, help="Lower dioptre bound for software autofocus")
     p.add_argument("--scan-max", type=float, default=10.0, help="Upper dioptre bound for software autofocus")
     p.add_argument("--coarse-points", type=int, default=21)

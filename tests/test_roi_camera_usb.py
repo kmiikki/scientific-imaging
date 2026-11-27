@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "shared/usb-tools/camera_tests_10"))
 
 import camera_usb
 
 
-HERE = Path(__file__).resolve().parent
-SPEC = importlib.util.spec_from_file_location("roi_camera_usb", HERE / "roi-camera-usb.py")
+SPEC = importlib.util.spec_from_file_location("roi_camera_usb", HERE.parent / "apps" / "roi" / "editor" / "roi-camera-usb.py")
 assert SPEC is not None and SPEC.loader is not None
 roi_camera_usb = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(roi_camera_usb)

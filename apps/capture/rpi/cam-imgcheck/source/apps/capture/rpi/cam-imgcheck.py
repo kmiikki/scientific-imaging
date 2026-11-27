@@ -17,9 +17,9 @@ def csv_values(text, count, kind):
 
 
 def arguments(argv=None):
-    from imgcheck import ISP_NAMES
+    from imgcheck import ISP_NAMES, VERSION
     p = argparse.ArgumentParser(description=__doc__,formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    p.add_argument('--version',action='version',version='cam-imgcheck.py 0.1.2')
+    p.add_argument('--version',action='version',version=f'cam-imgcheck.py {VERSION}')
     p.add_argument('--list-cameras',action='store_true',help='list detected CSI cameras and exit')
     p.add_argument('-i','--interactive',action='store_true',help='prompt to select among matching cameras')
     g=p.add_mutually_exclusive_group()
@@ -149,7 +149,7 @@ def run(args, *, cameras=None, factory=None, gui=None):
     from rpi_still.rpi_still_backend import StillCapture, rc
     from imgcheck.regions import Regions, scaler_crop
     from imgcheck.review import Session, set_isp
-    from imgcheck.gui import run_gui, single_af
+    from imgcheck.gui import run_gui
     cameras=rc.camera_rpi.discover_cameras() if cameras is None else cameras
     if args.list_cameras:
         rc._print_cameras(cameras)
@@ -215,7 +215,7 @@ def run(args, *, cameras=None, factory=None, gui=None):
         if args.af_lock:
             cap.set_focus('af-lock')
         elif args.af_mode=='auto':
-            single_af(cap)
+            cap.set_focus('single')
         elif args.af_mode=='manual' and not manual:
             position=cap.metadata.get('LensPosition')
             if position is None:

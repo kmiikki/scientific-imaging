@@ -1,9 +1,10 @@
-# Cam-imgcheck v0.1.2
+# Cam-imgcheck v0.1.3
 
 A Raspberry Pi CSI tool for checking exposure settings and still-image brightness.
 See [launching, dependencies and tests](../../../../docs/cam-imgcheck/README.md).
 
-`source/` contains the v0.1.2 application-specific source tree and WYSIWYG fixes.
+`source/` contains the SPi-maintained application based on the imported v0.1.2 archive.
+The original archive SHA-256 and file inventory are in the [import report](../../../../docs/testing/CAM_IMGCHECK_IMPORT.md).
 The [changelog](source/docs/cam-imgcheck/MUUTOKSET.md) describes the version changes.
 Its original internal `apps/` layout is retained. The launcher locates this tree
 relative to itself and preserves the user's working directory, without another

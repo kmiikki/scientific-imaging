@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "shared/usb-tools/camera_tests_10"))
 
 import camera_common
 import camera_defaults
@@ -268,7 +268,7 @@ class CameraConfigCLITests(unittest.TestCase):
         stdin: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(HERE / "camera-config.py"), *args],
+            [sys.executable, str(HERE.parent / "apps/calibration/camera-characterization/camera-config.py"), *args],
             cwd=cwd,
             text=True,
             input=stdin,

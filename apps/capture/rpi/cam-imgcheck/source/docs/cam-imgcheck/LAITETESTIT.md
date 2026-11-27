@@ -57,16 +57,16 @@ the target; do not assume `/tmp` is RAM-backed on every Pi.
 $stage = (ssh @opts $target 'mktemp -d /tmp/cam-imgcheck-XXXXXXXX').Trim()
 if ($LASTEXITCODE -ne 0 -or $stage -notmatch '^/tmp/cam-imgcheck-[A-Za-z0-9]+$') { throw 'Cannot create hardware-test directory' }
 $stage
-scp @opts $zip "$($target):$stage/cam-imgcheck-v0.1.2.zip"
+scp @opts $zip "$($target):$stage/cam-imgcheck-tested.zip"
 if ($LASTEXITCODE -ne 0) { throw 'ZIP transfer failed' }
 $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
-ssh @opts $target "cd '$stage' && echo '$sha  cam-imgcheck-v0.1.2.zip' | sha256sum -c - && /usr/bin/python3 -m zipfile -e cam-imgcheck-v0.1.2.zip src"
+ssh @opts $target "cd '$stage' && echo '$sha  cam-imgcheck-tested.zip' | sha256sum -c - && /usr/bin/python3 -m zipfile -e cam-imgcheck-tested.zip src"
 if ($LASTEXITCODE -ne 0) { throw 'Checksum verification or extraction failed' }
 ssh @opts $target "cd '$stage/src' && /usr/bin/python3 -B scripts/install-cam-imgcheck.py --prefix '$stage/install' && /usr/bin/python3 -B '$stage/install/bin/cam-imgcheck.py' --version"
 if ($LASTEXITCODE -ne 0) { throw 'Temporary installation failed' }
 ```
 
-The bundled installer copies helpers to its own `lib/cam-imgcheck-0.1.2` and the
+The bundled installer copies helpers to its own `lib/cam-imgcheck-0.1.3` and the
 launcher to `bin/cam-imgcheck.py`. It works from another directory without global
 PYTHONPATH changes. Identical content can be reinstalled; differing destination
 content is rejected. Its separate permanent-prefix option is

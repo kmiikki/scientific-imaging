@@ -110,6 +110,7 @@ def configure(args):
     effective=a.recording_mode if a.preview_mode=='follow' else a.preview_mode
     rect=roi.data['roi']['absolute'] if effective=='roi' and roi.data else dict(width=a.width,height=a.height)
     dimensions(rect['width'],rect['height'],a.preview_width)
+    print(f'vrecorder-usb.py {__version__}')
     print(f'STORAGE {a.storage_backend}; no automatic fallback')
     print(f'SOURCE {a.width}x{a.height} {getattr(a,"fourcc","MJPG")} @{a.fps:g} fps')
     print(f'PREVIEW {a.preview}, {a.preview_fps} fps, width {a.preview_width}, {a.preview_mode}; headless={args.headless}')

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert legacy roi.ini files to roi.json.
+"""Convert legacy roi.ini or roixy.ini files to ROI JSON 1.0.
 
 Default behaviour:
   * no TARGET: recursively search the current working directory
@@ -12,6 +12,13 @@ Legacy roi.ini files are never modified or removed.
 from __future__ import annotations
 
 # Resolve shared helpers relative to the source/payload, including symlinked commands.
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--version"]:
+        print("roi-ini2json.py 1.1")
+        raise SystemExit(0)
+
 from pathlib import Path as _ModulePath
 import sys as _module_sys
 _shared_modules = _ModulePath(__file__).resolve().parents[3] / "shared" / "usb-tools" / "camera_tests_10"
@@ -28,6 +35,7 @@ import roi_common
 
 DEFAULT_DELIMITER = ";"
 LEGACY_FILENAME = "roi.ini"
+MATRIX_FILENAME = "roixy.ini"
 
 REQUIRED_ORIGINAL_KEYS = (
     "img_x0",
@@ -47,14 +55,14 @@ class ConversionError(ValueError):
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Convert legacy roi.ini files to roi.json."
+        description="Convert legacy roi.ini or roixy.ini files to ROI JSON 1.0."
     )
     parser.add_argument(
         "target",
         nargs="?",
         default=None,
         help=(
-            "roi.ini file or directory. A directory is searched recursively. "
+            "roi.ini or roixy.ini file, or directory. A directory is searched recursively. "
             "Default: current working directory."
         ),
     )
@@ -137,7 +145,7 @@ def read_legacy_roi(path: Path, delimiter: str) -> dict[str, int]:
     return result
 
 
-def convert_values(legacy: dict[str, int], name: str) -> dict:
+def convert_values(legacy: dict[str, int], name: str | None) -> dict:
     """Convert legacy half-open coordinates to the new inclusive schema."""
 
     img_x0 = legacy["img_x0"]
@@ -192,13 +200,37 @@ def convert_values(legacy: dict[str, int], name: str) -> dict:
         raise ConversionError(str(exc)) from exc
 
 
+def read_matrix_roi(path: Path) -> dict:
+    """Read the six integer fields produced by the historical roixy writer."""
+    required = {"width", "height", "roi_x0", "roi_y0", "roi_w", "roi_h"}
+    values = {}
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as source:
+            for row in csv.reader(source):
+                if len(row) != 2 or row[0] not in required or row[0] in values:
+                    raise ConversionError("unexpected, duplicate or malformed roixy field")
+                values[row[0]] = int(row[1])
+        if values.keys() != required:
+            raise ConversionError("incomplete historical roixy geometry")
+        return roi_common.create_roi(
+            values["width"], values["height"], values["roi_x0"], values["roi_y0"],
+            values["roi_w"], values["roi_h"], arbitrary_dimensions=True, adjustment="none",
+            selection={"tool": "roi-ini2json.py", "method": "conversion", "source": path.name},
+        )
+    except (OSError, ValueError, csv.Error) as exc:
+        raise ConversionError(f"{path.name}: {exc}") from exc
+
+
 def convert_file(path: Path, delimiter: str, *, overwrite: bool = False) -> Path:
     output = path.parent / roi_common.ROI_FILENAME
     if output.exists() and not overwrite:
         raise FileExistsError(output)
 
-    legacy = read_legacy_roi(path, delimiter)
-    data = convert_values(legacy, path.parent.name)
+    if path.name == MATRIX_FILENAME:
+        data = read_matrix_roi(path)
+    else:
+        legacy = read_legacy_roi(path, delimiter)
+        data = convert_values(legacy, path.parent.resolve().name or None)
 
     try:
         roi_common.save_roi(data, output, overwrite=overwrite)
@@ -214,14 +246,20 @@ def discover_inputs(target: Path) -> tuple[list[Path], Path, bool]:
     """Return input files, display base, and whether this is a recursive run."""
 
     if target.is_file():
-        if target.name != LEGACY_FILENAME:
+        if target.name not in (LEGACY_FILENAME, MATRIX_FILENAME):
             raise ConversionError(
-                f"target file must be named {LEGACY_FILENAME}: {target.name}"
+                f"expected {LEGACY_FILENAME} or {MATRIX_FILENAME}: {target.name}"
             )
         return [target], target.parent, False
 
     if target.is_dir():
-        files = sorted(p for p in target.rglob(LEGACY_FILENAME) if p.is_file())
+        files = sorted(p for name in (LEGACY_FILENAME, MATRIX_FILENAME)
+                       for p in target.rglob(name) if p.is_file())
+        seen = set()
+        for path in files:
+            if path.parent in seen:
+                raise ConversionError(f"Two legacy ROIs in {path.parent}. Select the desired file explicitly.")
+            seen.add(path.parent)
         return files, target, True
 
     raise ConversionError(f"target does not exist: {target}")
@@ -251,7 +289,7 @@ def main() -> int:
     print("")
 
     if not inputs:
-        print(f"No {LEGACY_FILENAME} files found.")
+        print("No historical ROI files found.")
         print("")
         print("Summary")
         print("-------")

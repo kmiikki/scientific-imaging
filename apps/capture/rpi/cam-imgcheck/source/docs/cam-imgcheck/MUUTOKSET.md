@@ -1,4 +1,28 @@
-# cam-imgcheck.py v0.1.2
+# Cam-imgcheck version history
+
+## SPi 0.1.3, 2026-11-27
+
+On tr2 with Picamera2 0.3.39 the old helper returned success from a Focused
+request after seeing an earlier scan in progress. A later independent read saw
+Scanning and the application refused the lock. The SPi single-search and lock
+paths now share the same bounded scan. After acknowledging Auto/Cancel, the
+application starts a fresh scan and records the terminal Focused request’s lens
+position. A lock additionally verifies manual position readback. Failed or
+incomplete scans retain their error.
+
+On tr2 with the installed 0.1.3 and CSI IMX708, all three single searches
+reached Focused (4.734, 5.034 and 4.834 D). All three locks copied the
+Focused position into Manual and verified its readback (4.807, 4.900 and
+4.761 D). Both ROI sharpness metrics exceeded the separate 12 D reference in
+all six captures. The original trace is `diagnostics/original-trace.jsonl`
+and the repeated measurements are in `corrected/hardware.json` under
+`~/spi-af-tr2-imx708.TdFgg2ZI/` on tr2. The other bench's IMX708 NoIR
+requires a separate run with this version.
+
+The CLI, GUI title, saved measurement metadata and application installer identify
+the SPi patch as 0.1.3. The imported archive is upstream version 0.1.2.
+
+## Upstream v0.1.2 and earlier SPi maintenance
 
 ## Scientific Imaging correction, 2026-11-13
 

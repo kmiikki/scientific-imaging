@@ -36,19 +36,23 @@ def unique(pairs):
 
 
 def read_profile(path):
-    p = json.loads(path.read_bytes(), object_pairs_hook=unique)
+    return validate_profile(json.loads(path.read_bytes(), object_pairs_hook=unique))
+
+
+def validate_profile(p):
     require(isinstance(p, dict) and set(p) in (FIELDS,FIELDS|{'native_executables'}), 'invalid profile fields')
     for key in ('name','version'):
-        require(re.fullmatch(IDENT,p[key]), f'invalid {key}')
+        require(isinstance(p[key],str) and re.fullmatch(IDENT,p[key]), f'invalid {key}')
     require(p['category'] in ('bin','bin-rpi'), 'invalid category')
     for key in ('source','entry','import_root'):
         relative(p[key])
     require(isinstance(p['files'],dict) and p['entry'] in p['files'], 'missing entry')
     for name, sha in p['files'].items():
         relative(name)
-        require(re.fullmatch('[a-f0-9]{64}',sha), f'invalid hash: {name}')
+        require(isinstance(sha,str) and re.fullmatch('[a-f0-9]{64}',sha), f'invalid hash: {name}')
     native=p.get('native_executables',[])
-    require(isinstance(native,list) and len(native)==len(set(native)), 'invalid native executable list')
+    require(isinstance(native,list) and all(isinstance(name,str) for name in native)
+            and len(native)==len(set(native)), 'invalid native executable list')
     for name in native:
         relative(name)
         require(name in p['files'] and name!=p['entry'], 'native executable missing from payload')
@@ -56,6 +60,7 @@ def read_profile(path):
         require(isinstance(p[key],list) and all(isinstance(m,str) and
                 all(n.isidentifier() for n in m.split('.')) for m in p[key]), key)
     env, exe = p['environment'], p['interpreter']
+    require(isinstance(exe,str), 'invalid interpreter')
     if env == 'portable':
         require(exe == '/usr/bin/env python3', 'portable interpreter')
     elif env == 'science':
@@ -82,10 +87,15 @@ def contents(root, name):
 
 def validate(p, root, installed=False):
     if installed:
+        clean_path(root)
+        owner = root.stat().st_uid
+        require(stat.S_IMODE(root.stat().st_mode) == 0o755, f'incorrect permissions: {root}')
         actual = set()
         for f in root.rglob('*'):
             require(not f.is_symlink(), f'unexpected symlink: {f}')
+            require(f.stat().st_uid == owner, f'incorrect ownership: {f}')
             if f.is_dir():
+                require(stat.S_IMODE(f.stat().st_mode) == 0o755, f'incorrect permissions: {f}')
                 require(any(n.startswith(str(f.relative_to(root))+'/') for n in p['files']), f'unexpected directory: {f}')
             else:
                 actual.add(str(f.relative_to(root)))
@@ -126,6 +136,44 @@ def native_probe(p, runtime):
                 'native helper startup/protocol usage check failed: '+str(exe))
 
 
+def probe_env(cache):
+    env = dict(os.environ)
+    for key in ('HOME','XDG_CACHE_HOME','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_STATE_HOME','MPLCONFIGDIR'):
+        env[key] = str(cache)
+    return env
+
+
+def python_checks(environment, exe, modules, cache):
+    if not Path(exe).is_file() or not os.access(exe,os.X_OK):
+        return [(exe,'missing','missing or non-executable interpreter')]
+    code = """
+import importlib,json,sys
+from pathlib import Path
+environment,exe,modules = json.loads(sys.argv[1])
+if environment != 'portable' and Path(sys.prefix).resolve() != Path(exe).parent.parent.resolve():
+    raise SystemExit('unexpected runtime prefix: '+sys.prefix)
+checks = [(exe,'available',sys.version.split()[0])]
+for name in modules:
+    try:
+        module = importlib.import_module(name)
+        checks.append((name,'available',str(getattr(module,'__version__',getattr(module,'__file__',name)))))
+    except ModuleNotFoundError as exc:
+        checks.append((name,'missing',str(exc)))
+    except Exception as exc:
+        checks.append((name,'incompatible',f'{type(exc).__name__}: {exc}'))
+print(json.dumps(checks))
+"""
+    try:
+        result = subprocess.run([exe,'-IB','-c',code,json.dumps([environment,exe,modules])],
+                                cwd='/',env=probe_env(cache),capture_output=True,text=True,timeout=45)
+        if result.returncode == 0:
+            return json.loads(result.stdout.splitlines()[-1])
+        detail = (result.stderr or result.stdout).strip()
+        return [(exe,'incompatible',detail.splitlines()[-1] if detail else f'exited {result.returncode}')]
+    except (OSError,ValueError,IndexError,subprocess.SubprocessError) as exc:
+        return [(exe,'incompatible',str(exc))]
+
+
 def probe(p, runtime=None):
     exe = interpreter(p)
     require(exe and os.access(exe,os.X_OK), f'missing interpreter: {exe}')
@@ -149,7 +197,9 @@ if root:
             raise SystemExit('unexpected location: '+str(m.__file__))
 """
     args = [p['environment'],exe,p['dependencies'],str(runtime/p['import_root']) if runtime else '',p['verify_imports']]
-    subprocess.run([exe,'-B','-c',code,json.dumps(args)],cwd='/',check=True,timeout=45)
+    cache = os.environ.get('SCI_APP_PROBE_CACHE')
+    env = probe_env(cache) if cache else None
+    subprocess.run([exe,'-IB','-c',code,json.dumps(args)],cwd='/',env=env,check=True,timeout=45)
     if runtime:native_probe(p,runtime)
 
 

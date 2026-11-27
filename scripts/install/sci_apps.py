@@ -1,15 +1,18 @@
 """Application-only front end to the existing rpi-images payload installer.
 
-No package manager, Git, shell-profile edits or application wrappers. Each
+The optional Pi native preview provisions its build dependencies. Each
 command is a symlink to a versioned original script with a fixed shebang.
 """
 import argparse
-import ast
 import fcntl
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
 import os
+import re
+import shlex
+import stat
 from pathlib import Path
 import shutil
 import subprocess
@@ -21,37 +24,131 @@ ROOT = HERE.parents[1]
 spec = importlib.util.spec_from_file_location('payload', HERE/'sci_payload.py')
 payload = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(payload)
+spec = importlib.util.spec_from_file_location('preview_deps', HERE/'preview_deps.py')
+preview_deps = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(preview_deps)
 MANAGER = 'scientific-imaging-apps-v1'
+INSTALLER_VERSION = "1.1.1"
+RETIRED_COMMANDS = frozenset({
+    "aspectrum.py",
+    "datamerge.py",
+    "rgbmean-unit.py",
+    "rgbxy-d.py",
+    "rgbxy-panalyze.py",
+    "rgbxy_3in1.py",
+    "roi-aselect.py",
+    "roi-manual.py",
+    "roixy-crop.py",
+    "roixy.py",
+    "tlgraph-csv.py",
+    "tlgraphs-rgb.py",
+    "tlgraphs-xy.py",
+    "xy-sgraph.py",
+})
+
+
+PLATFORMS = {'rpi': 'Raspberry Pi OS Trixie', 'ubuntu': 'Ubuntu'}
+CATEGORIES = {
+    'camera': 'Camera and capture',
+    'calibration': 'Calibration and focus',
+    'analysis': 'ROI and image analysis',
+    'media': 'Video analysis and media conversion',
+}
+PREVIEW_TOOLS = ('meson', 'ninja', 'pkg-config', 'c++')
+PREVIEW_LIBS = ('libcamera', 'libexif', 'libjpeg', 'libtiff-4', 'libpng', 'libdrm', 'x11', 'epoxy')
+USB_TOOLS = ('cc', 'pkg-config', 'ffmpeg', 'ffprobe')
+USB_LIBS = ('libavformat', 'libavcodec', 'libavutil')
+FILES = {'.py', '.json', '.csv', '.txt', '.png', '.xml', '.ini'}
+ERRORS = (ValueError, OSError, subprocess.SubprocessError)
+
+
+class MissingDependency(ValueError):
+    pass
 
 
 def catalog():
-    result = {}
-    for f in sorted((ROOT/'apps').rglob('*.py')):
-        parts = f.relative_to(ROOT).parts
-        if len(parts) > 5 or any(n in parts for n in ('tests','tools','source','vrecorder','camera_shared','capture_common','rpi_still','rpi_preview','rpi_vrecorder_le','rpi_vrecorder_full','rpi_timelapse','tlcam')):
-            continue
-        if f.name.startswith(('test_', 'test-')) or 'windows' in f.name or f.name.startswith('probe-'):
-            continue
-        try:
-            tree = ast.parse(f.read_text(encoding='utf-8-sig'))
-        except (SyntaxError, UnicodeError):
-            continue
-        if not any(isinstance(n,ast.If) and '__name__' in ast.unparse(n.test) for n in tree.body):
-            continue
-        name = 'cam-imgcheck' if f.parent.name == 'cam-imgcheck' else f.name
-        result[name] = dict(path=str(f.relative_to(ROOT)), rpi='rpi' in parts or '-rpi' in f.name)
-    result['cam-preview'] = dict(path='platform/raspberry-pi/cam-preview/rpicam-apps', rpi=True, native=True)
-    return result
+    entries = {}
+    for entry in json.loads((HERE/'app-catalog.json').read_text()):
+        name = entry['name']
+        if not re.fullmatch(payload.IDENT,name) or name in entries:
+            raise ValueError(f'Duplicate or invalid catalog command: {name}')
+        payload.relative(entry['path'])
+        entry['rpi'] = entry['platforms'] == ['rpi']
+        entry['native'] = entry.get('build') == 'meson'
+        entries[name] = entry
+    return entries
 
 
-def system():
-    info = dict(line.split('=',1) for line in Path('/etc/os-release').read_text().splitlines() if '=' in line)
-    info = {k:v.strip('"') for k,v in info.items()}
+def system(release=Path('/etc/os-release'), model=Path('/proc/device-tree/model')):
+    info = {}
+    for line in release.read_text().splitlines():
+        key, sep, value = line.partition('=')
+        if sep and key in ('ID', 'VERSION_CODENAME'):
+            words = shlex.split(value)
+            info[key] = ' '.join(words)
     if info.get('ID') == 'ubuntu':
         return 'ubuntu'
-    if info.get('VERSION_CODENAME') == 'trixie' and Path('/proc/device-tree/model').exists() and b'Raspberry Pi' in Path('/proc/device-tree/model').read_bytes():
+    if (info.get('ID') in ('debian', 'raspbian')
+            and info.get('VERSION_CODENAME') == 'trixie'
+            and model.is_file() and b'Raspberry Pi' in model.read_bytes()):
         return 'rpi'
     raise ValueError('supported hosts are Ubuntu and Raspberry Pi OS Trixie')
+
+
+def supported(entry, platform):
+    return platform in entry.get('platforms', ['rpi'] if entry.get('rpi') else PLATFORMS)
+
+
+def runtime(entry, platform, root):
+    if entry.get('native'):
+        return 'native', None
+    if entry['rpi']:
+        return 'rpi', '/opt/rpi/bin/python3'
+    if platform == 'rpi':
+        return 'lab314', '/opt/lab314/bin/python3'
+    return 'science', str(root/'envs/science/bin/python3') if root else None
+
+
+def preview_requirements():
+    return {
+        'tools': list(PREVIEW_TOOLS),
+        'development_libraries': [*PREVIEW_LIBS, 'Boost.Program_options'],
+        'minimum_meson': '0.64.0',
+        'work_storage_mib': 512,
+        'available_ram_mib': 2048,
+        'jobs': 2,
+    }
+
+
+def build_requirements(entry):
+    if entry.get('native'):
+        return preview_requirements()
+    if entry.get('build') == 'science-ffmpeg':
+        return dict(tools=list(USB_TOOLS), development_libraries=list(USB_LIBS), sdk='science')
+    return None
+
+
+def work_directory():
+    for path in dict.fromkeys(filter(None, (os.environ.get('TMPDIR'), '/dev/shm', '/tmp'))):
+        if not os.access(path, os.W_OK | os.X_OK):
+            continue
+        fs = subprocess.check_output(['stat', '-f', '-c', '%T', '--', path], text=True).strip()
+        if fs in ('tmpfs', 'ramfs'):
+            return Path(path).resolve()
+    raise ValueError('no writable RAM filesystem for application staging; set TMPDIR to a writable tmpfs')
+
+
+def source_files():
+    # Keep the existing payload layout and skip generated caches.
+    for base in ('apps', 'shared'):
+        for path in (ROOT/base).rglob('*'):
+            if ('__pycache__' in path.parts or '.pytest_cache' in path.parts
+                    or path.suffix.lower() not in FILES):
+                continue
+            if path.is_symlink():
+                raise ValueError('source symlink refused: '+str(path))
+            if path.is_file():
+                yield path
 
 
 def science_root(explicit):
@@ -61,7 +158,7 @@ def science_root(explicit):
         return Path(os.environ['MAMBA_ROOT_PREFIX'])
     index = Path.home()/'.local/state/scientific-python/installations.json'
     roots = json.loads(index.read_text()) if index.is_file() and not index.is_symlink() else []
-    if len(roots) == 1:
+    if isinstance(roots,list) and len(roots) == 1 and isinstance(roots[0],str):
         return Path(roots[0])
     raise ValueError('select --science-root from the existing Science installer settings; no default root is invented')
 
@@ -88,11 +185,16 @@ def owned(target, name):
     trust(path.parent)
     if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o022 or path.stat().st_uid not in (0,os.geteuid()):
         raise ValueError('untrusted application ownership record')
-    d = json.loads(path.read_text())
-    if d.get('manager') != MANAGER or d.get('target') != str(target) or d['profile']['name'] != name:
+    d = json.loads(path.read_text(), object_pairs_hook=payload.unique)
+    if (not isinstance(d, dict) or d.get('manager') != MANAGER or d.get('target') != str(target)
+            or not isinstance(d.get('profile'), dict) or d['profile'].get('name') != name):
         raise ValueError('application belongs to another installation')
-    # Validate the stored release with the same strict profile parser.
-    return d['profile']
+    profile = d['profile']
+    if profile.get('kind') == 'native':
+        validate_native_profile(profile)
+    else:
+        payload.validate_profile(profile)
+    return profile
 
 
 def save(target, profile):
@@ -101,31 +203,91 @@ def save(target, profile):
     trust(directory)
     with tempfile.NamedTemporaryFile(mode='w',dir=directory,delete=False) as f:
         tmp = Path(f.name)
-        json.dump(dict(manager=MANAGER,target=str(target),profile=profile),f)
-        f.flush();os.fsync(f.fileno())
-    try:
-        tmp.chmod(0o644)
-        os.replace(tmp,statefile(target,profile['name']))
-    finally:
-        tmp.unlink(missing_ok=True)
+        try:
+            json.dump(dict(manager=MANAGER,target=str(target),profile=profile),f)
+            f.flush()
+            os.fsync(f.fileno())
+            tmp.chmod(0o644)
+            os.replace(tmp,statefile(target,profile['name']))
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def usb_build_environment(exe):
     """Use the selected Science SDK with the existing native/build.sh recipe."""
-    prefix=Path(exe).parent.parent
-    env=dict(os.environ)
-    env['PATH']=str(prefix/'bin')+os.pathsep+env.get('PATH',os.defpath)
-    # A sudo invocation must not accidentally choose the system or another SDK.
-    env['PKG_CONFIG_LIBDIR']=str(prefix/'lib/pkgconfig')+os.pathsep+str(prefix/'share/pkgconfig')
-    env.pop('PKG_CONFIG_PATH',None)
-    env.pop('PKG_CONFIG_SYSROOT_DIR',None)
-    for name in ('cc','pkg-config','ffmpeg','ffprobe'):
-        if not shutil.which(name,path=env['PATH']):raise ValueError('USB Full build/runtime tool missing: '+name)
-    for name in ('libavformat','libavcodec','libavutil'):
-        result=subprocess.run(['pkg-config','--variable=libdir',name],env=env,capture_output=True,text=True)
-        if result.returncode or not result.stdout.strip() or Path(result.stdout.strip()).resolve()!=(prefix/'lib').resolve():
-            raise ValueError('USB Full requires '+name+' development files in the selected Science environment; no packages will be installed')
+    prefix = Path(exe).parent.parent
+    env = dict(os.environ)
+    env['PATH'] = str(prefix/'bin')+os.pathsep+env.get('PATH', os.defpath)
+    env['PKG_CONFIG_LIBDIR'] = str(prefix/'lib/pkgconfig')+os.pathsep+str(prefix/'share/pkgconfig')
+    env.pop('PKG_CONFIG_PATH', None)
+    env.pop('PKG_CONFIG_SYSROOT_DIR', None)
     return env
+
+
+def usb_requirements(exe):
+    prefix = Path(exe).parent.parent
+    env = usb_build_environment(exe)
+    checks = tool_checks(USB_TOOLS, env)
+    if shutil.which('pkg-config', path=env['PATH']):
+        for name in USB_LIBS:
+            libdir = pkg_config('--variable=libdir', name, env)
+            version = pkg_config('--modversion', name, env)
+            valid = libdir and Path(libdir).resolve() == (prefix/'lib').resolve()
+            checks.append(check('native development library', name, version if valid else None,
+                                detail=f'expected SDK in {prefix}/lib'))
+    return env, checks
+
+
+def check(kind, name, value, *, optional=False, detail='', status=None):
+    return dict(kind=kind, name=name, value=value, optional=optional, detail=detail,
+                status=status or ('available' if value else 'missing'))
+
+
+def command_path(name, env):
+    # An explicitly named system executable (such as GNU time) must be that file.
+    if Path(name).is_absolute():
+        return name if Path(name).is_file() and os.access(name, os.X_OK) else None
+    return shutil.which(name, path=env.get('PATH', os.defpath))
+
+
+def tool_checks(names, env):
+    return [check('native build tool', name, command_path(name, env)) for name in names]
+
+
+def pkg_config(option, name, env=None):
+    result = subprocess.run(['pkg-config', option, name], env=env, capture_output=True,
+                            text=True, timeout=15)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def preview_checks():
+    checks = tool_checks(PREVIEW_TOOLS, os.environ)
+    if shutil.which('meson'):
+        version = subprocess.check_output(['meson', '--version'], text=True, timeout=15).strip()
+        match = re.match(r'^(\d+)\.(\d+)\.(\d+)', version)
+        if not match or tuple(map(int, match.groups())) < (0, 64, 0):
+            checks.append(check('native build tool version', 'meson', version, detail='requires >= 0.64.0',
+                                status='incompatible'))
+    if shutil.which('pkg-config'):
+        checks.extend(check('native development library', name, pkg_config('--modversion', name))
+                      for name in PREVIEW_LIBS)
+    if shutil.which('c++'):
+        name = 'libboost_program_options.so'
+        library = subprocess.check_output(['c++', '-print-file-name='+name], text=True, timeout=15).strip()
+        # Dependency-only preprocessing checks the header without generating any object.
+        header = subprocess.run(['c++', '-M', '-x', 'c++', '-'], input='#include <boost/program_options.hpp>\n',
+                                text=True, capture_output=True, timeout=15)
+        checks.append(check('native development library', 'Boost.Program_options',
+                            library if library != name and Path(library).is_file() and header.returncode == 0 else None))
+    return checks
+
+
+def blockers(checks):
+    return [item for item in checks if item['status'] != 'available' and not item['optional']]
+
+
+def dependency_error(items):
+    return MissingDependency('; '.join(f"{x['kind']} {x['name']} ({x['detail'] or x['status']})" for x in items))
 
 
 def usb_helpers(src, exe, work):
@@ -135,9 +297,16 @@ def usb_helpers(src, exe, work):
         original=ROOT/'apps/capture/usb/vrecorder/native'/name
         if original.is_symlink():raise ValueError('native source symlink refused')
         shutil.copyfile(original,directory/name)
-    env=usb_build_environment(exe)
-    result=subprocess.run(['sh',str(directory/'build.sh')],env=env,capture_output=True,text=True,timeout=180)
-    if result.returncode:raise ValueError('USB Full native/build.sh failed:\n'+(result.stdout+result.stderr)[-16000:])
+    env, checks = usb_requirements(exe)
+    if missing := blockers(checks):
+        raise dependency_error(missing)
+    env['TMPDIR'] = str(work)
+    try:
+        result = subprocess.run(['sh',str(directory/'build.sh')],env=env,capture_output=True,text=True,timeout=180)
+    except subprocess.SubprocessError as exc:
+        raise ValueError('USB Full native/build.sh failed: '+str(exc)) from exc
+    if result.returncode:
+        raise ValueError('USB Full native/build.sh failed:\n'+(result.stdout+result.stderr)[-16000:])
     names=[]
     for name in ('packet_bridge','ffv1_crc'):
         f=directory/name
@@ -148,26 +317,16 @@ def usb_helpers(src, exe, work):
 
 
 def build(name, entry, platform, root, work):
-    if entry['rpi'] and platform != 'rpi':
-        raise ValueError(name+' requires Raspberry Pi; Ubuntu has no /opt/rpi assumption')
     if name == 'cam-imgcheck':
-        return json.loads((HERE.parent/'config/cam-imgcheck.json').read_text()), ROOT
-    if name == 'vrecorder-usb.py' and platform!='ubuntu':
-        raise ValueError('USB Full native packaging is supported on Ubuntu; RPi USB hardware remains unqualified')
-    env = 'rpi' if entry['rpi'] else 'lab314' if platform == 'rpi' else 'science'
-    exe = '/opt/rpi/bin/python3' if env == 'rpi' else '/opt/lab314/bin/python3' if env == 'lab314' else str(root/'envs/science/bin/python3')
-    if env == 'science':
-        os.environ['SCIENCE_APP_PYTHON'] = exe
+        profile = payload.read_profile(HERE.parent/'config/cam-imgcheck.json')
+        payload.validate(profile, ROOT/profile['source'])
+        return profile, ROOT
+    env, exe = runtime(entry, platform, root)
     src = work/'payload'
-    # Preserve the original import layout, including dynamically loaded helpers.
-    for base in ('apps','shared'):
-        for f in (ROOT/base).rglob('*'):
-            if not f.is_file() or f.suffix.lower() not in ('.py','.json','.csv','.txt','.png','.xml','.ini') or '__pycache__' in f.parts:
-                continue
-            if f.is_symlink():
-                raise ValueError('source symlink refused: '+str(f))
-            rel=f.relative_to(ROOT);dst=src/rel;dst.parent.mkdir(parents=True,exist_ok=True)
-            shutil.copyfile(f,dst)
+    for f in source_files():
+        dst = src/f.relative_to(ROOT)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(f, dst)
     path = src/entry['path']
     data = path.read_bytes()
     if not data.startswith(b'#!') or b'python' not in data.partition(b'\n')[0]:
@@ -177,11 +336,8 @@ def build(name, entry, platform, root, work):
     native=usb_helpers(src,exe,work) if name=='vrecorder-usb.py' else []
     files={str(f.relative_to(src)):hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(src.rglob('*')) if f.is_file()}
     version='1.0.'+hashlib.sha256(json.dumps([files,exe],sort_keys=True).encode()).hexdigest()[:12]
-    deps=['numpy','cv2'] + (['picamera2','libcamera'] if entry['rpi'] else [])
-    if name == 'vrecorder-full-rpi.py':
-        deps.append('av')
     p=dict(name=name,version=version,source='payload',category='bin-rpi' if entry['rpi'] else 'bin',
-           entry=entry['path'],environment=env,interpreter=exe,dependencies=deps,
+           entry=entry['path'],environment=env,interpreter=exe,dependencies=entry.get('python',[]),
            import_root='apps/capture/usb',verify_imports=[],version_output=None,files=files)
     if native:p['native_executables']=native
     return p,work
@@ -193,286 +349,1026 @@ def engine(profile, source, target, action, work):
     if action=='verify':args+=['--verify']
     elif action=='remove':args+=['--remove','--approve',profile['name']]
     elif action=='plan':args+=['--plan']
+    elif action=='remove-plan':args+=['--remove-plan']
     else:args+=['--approve',profile['name']]
     env=dict(os.environ)
+    cache = work/'probe-cache'
+    cache.mkdir(exist_ok=True)
+    env['SCI_APP_PROBE_CACHE'] = str(cache)
     if profile['environment']=='science':env['SCIENCE_APP_PYTHON']=profile['interpreter']
-    subprocess.run(args,check=True,env=env)
+    result = subprocess.run(args, capture_output=True, text=True, env=env)
+    if result.returncode:
+        raise ValueError((result.stderr or result.stdout).strip()[-16000:] or f'payload engine exited {result.returncode}')
+
+
+def owned_names(target):
+    directory = statefile(target, 'unused').parent
+    if not directory.exists() and not directory.is_symlink():
+        return []
+    trust(directory)
+    names = {p.stem for p in directory.glob('*.json') if p.name != 'cam-preview-last-error.json'}
+    if (directory/'.cam-preview-transaction').exists():
+        names.add('cam-preview')
+    return sorted(names)
+
+
+def target_check(target):
+    if not target.is_absolute() or target != target.resolve() or target == Path('/'):
+        raise ValueError('canonical absolute target required')
+    if target.is_relative_to(ROOT) or ROOT.is_relative_to(target):
+        raise ValueError('overlapping source and target')
+    trust(target.parent)
+    for path in (target, target/'bin', target/'bin-rpi', target/'lib',
+                 statefile(target, 'unused').parent):
+        if path.exists() or path.is_symlink():
+            trust(path)
+
+
+@contextmanager
+def manager_lock(target, write):
+    if not write:
+        yield
+        return
+    for path in (target, target/'lib', statefile(target, 'unused').parent):
+        path.mkdir(mode=0o755, exist_ok=True)
+        trust(path)
+    path = statefile(target, 'manager').with_name('manager.lock')
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, 'rb') as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError('untrusted manager lock')
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def platform_entry(profile):
+    return dict(rpi=profile['category']=='bin-rpi', native=profile.get('kind')=='native',
+                description='Managed legacy application')
+
+
+def available_catalog(entries):
+    return [dict(entry, name=name, native_build=build_requirements(entry),
+                 environments={p: runtime(entry,p,None)[0] for p in PLATFORMS if supported(entry,p)})
+            for name, entry in entries.items()]
+
+
+def selection(a, entries, platform):
+    if a.all and a.action != 'install':
+        names = owned_names(a.target)
+        if platform == 'rpi' and a.action == 'diagnose' and 'cam-preview' in entries and 'cam-preview' not in names:
+            names.append('cam-preview')
+    elif a.app:
+        names = a.app
+    else:
+        names = [name for name, entry in entries.items() if not a.category or entry.get('category') == a.category]
+    chosen, excluded = [], []
+    for name in names:
+        entry = entries.get(name)
+        if name == 'cam-preview' and platform == 'rpi' and a.action == 'install' and (
+                a.no_cam_preview or (not a.app and not getattr(a, 'with_cam_preview', False))):
+            excluded.append(dict(name=name,selected=False,status='SKIPPED',reason='optional native preview; select --with-cam-preview or --app cam-preview'))
+        elif entry and not supported(entry, platform) and (a.action == 'install' or name == 'cam-preview'):
+            reason = entry.get('limitations', 'available on '+', '.join(entry.get('platforms', ['rpi'])))
+            excluded.append(dict(name=name,selected=False,status='UNSUPPORTED',reason=reason,requested=bool(a.app)))
+        else:
+            chosen.append(name)
+    return chosen, excluded
+
+
+def prompt(a, entries, platform):
+    print('SCIENTIFIC IMAGING INSTALLER')
+    print(f'{PLATFORMS[platform]} | prefix {a.target}')
+    if platform == 'rpi':
+        print('Scientific Python /opt/lab314 | Hardware Python /opt/rpi')
+    else:
+        try:
+            print('Scientific Python '+str(science_root(a.science_root)/'envs/science'))
+        except ValueError as exc:
+            print('Scientific Python: '+str(exc))
+    existing = owned_names(a.target)
+    if existing:
+        print('Managed applications: '+', '.join(existing))
+    print('1. Install standard applications (recommended)')
+    categories = list(CATEGORIES)
+    for index, category in enumerate(categories, 2):
+        print(f'{index}. {CATEGORIES[category]}')
+    individual = len(categories)+2
+    print(f'{individual}. Select individual applications')
+    if platform == 'rpi':
+        print(f'{individual+1}. Install standard applications and build native cam-preview')
+    print('0. Exit')
+    while True:
+        choice = input('Selection [1]: ').strip() or '1'
+        if choice == '0':
+            return False
+        if platform == 'rpi' and choice == str(individual+1):
+            a.all = True
+            a.with_cam_preview = True
+            return True
+        if choice == '1':
+            a.all = True
+            return True
+        if choice.isdecimal() and 2 <= int(choice) < individual:
+            a.category = categories[int(choice)-2]
+            return True
+        if choice == str(individual):
+            items = list(entries.items())
+            for index, (name, entry) in enumerate(items, 1):
+                labels = []
+                if name in existing:
+                    labels.append('installed')
+                if not supported(entry,platform):
+                    labels.append('unsupported on this host')
+                label = ' ['+', '.join(labels)+']' if labels else ''
+                print(f'{index:2}. {entry.get("title",name)}{label} | {entry.get("description","")}')
+            values = input('Application numbers, separated by spaces (0 cancels): ').split()
+            if not values or values == ['0']:
+                return False
+            if all(value.isdecimal() and 1 <= int(value) <= len(items) for value in values):
+                a.app = list(dict.fromkeys(items[int(value)-1][0] for value in values))
+                return True
+        print('Invalid selection.')
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['install','diagnose','update','remove','list'])
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--app', action='append', default=[], metavar='NAME')
+    scope.add_argument('--all', action='store_true', help='install standard compatible apps, or select managed apps for maintenance')
+    scope.add_argument('--category', choices=CATEGORIES, help='install a group of apps')
+    parser.add_argument('--target', type=Path, default=Path('/opt/sci'))
+    parser.add_argument('--science-root', type=Path)
+    parser.add_argument('--version', action='version', version='SPi application installer '+INSTALLER_VERSION)
+    parser.add_argument('--plan', '--dry-run', action='store_true')
+    parser.add_argument('--json', action='store_true', help='emit schema 1 catalog or plan')
+    preview = parser.add_mutually_exclusive_group()
+    preview.add_argument('--with-cam-preview', action='store_true', help='include the optional native Pi preview with --all or --category camera')
+    preview.add_argument('--no-cam-preview', action='store_true', help='omit the native Pi preview during installation')
+    parser.add_argument('--approve-all', action='store_true', help='authorize removal of all managed applications')
+    parser.add_argument('--repair', action='store_true', help='restore a missing command symlink for one managed app')
+    parser.add_argument('--rebuild', '--reinstall', dest='rebuild', action='store_true',
+                        help='compile a fresh replacement for the installed native cam-preview')
+    parser.add_argument('--remove-build-deps', action='store_true', help='separate cleanup of attributed native build packages')
+    parser.add_argument('--approve-remove-build-deps', action='store_true', help='explicitly approve the reviewed build package removal')
+    args = parser.parse_args()
+    if args.approve_remove_build_deps and not args.remove_build_deps:
+        parser.error('--approve-remove-build-deps requires --remove-build-deps')
+    if args.remove_build_deps and (args.action != 'remove' or args.all or args.category or args.app or args.approve_all):
+        parser.error('use 04-remove.sh --remove-build-deps as a separate operation')
+    if args.with_cam_preview and not (args.action == 'install' and (args.all or args.category == 'camera')):
+        parser.error('--with-cam-preview requires install --all or --category camera')
+    if args.rebuild and not (args.action in ('install','update') and args.app == ['cam-preview'] and not args.repair and not args.no_cam_preview):
+        parser.error('--rebuild/--reinstall requires --app cam-preview')
+    if args.action == 'list':
+        return parser, args
+    if args.json and not args.plan:
+        parser.error('--json requires --plan for lifecycle operations')
+    if (args.category or args.no_cam_preview) and args.action != 'install':
+        parser.error('--category and --no-cam-preview are installation options')
+    if args.approve_all and not (args.action == 'remove' and args.all):
+        parser.error('--approve-all requires remove --all')
+    if args.action == 'remove' and args.all and not (args.plan or args.approve_all):
+        parser.error('review --all --plan, then supply --all --approve-all for bulk removal')
+    if args.repair and not (args.action == 'install' and len(args.app) == 1 and not args.no_cam_preview):
+        parser.error('--repair requires install --app NAME')
+    if len(args.app) != len(set(args.app)):
+        parser.error('duplicate --app')
+    return parser, args
+
+
+def dependencies(entry, exe, environment, cache, *, build=True, reason=''):
+    checks = []
+    if environment != 'native':
+        modules = tuple(dict.fromkeys(entry.get('python', [])+entry.get('optional_python', [])))
+        if exe:
+            key = environment, exe, modules
+            if key not in cache:
+                with tempfile.TemporaryDirectory(prefix='sci-probe-', dir=work_directory()) as temp:
+                    cache[key] = payload.python_checks(environment, exe, modules, Path(temp))
+            for name, status, value in cache[key]:
+                kind = 'Python interpreter' if name == exe else 'Python module'
+                checks.append(check(kind, name, value if status == 'available' else None,
+                                    status=status, detail='' if status == 'available' else value,
+                                    optional=name in entry.get('optional_python', [])))
+        else:
+            checks.append(check('Python interpreter', environment, None, detail=reason))
+        env = usb_build_environment(exe) if exe and entry.get('build') == 'science-ffmpeg' else os.environ
+        for field in ('commands','optional_commands'):
+            checks.extend(check('external command', name, command_path(name, env), optional=field == 'optional_commands')
+                          for name in entry.get(field, []))
+    if build and entry.get('native'):
+        if 'preview' not in cache:
+            cache['preview'] = preview_checks()
+        checks.extend(cache['preview'])
+    elif build and exe and entry.get('build') == 'science-ffmpeg':
+        if 'usb' not in cache:
+            _, cache['usb'] = usb_requirements(exe)
+        checks.extend(cache['usb'])
+    return checks
+
+
+def describe(target, profile, entry, platform, root):
+    env, exe = runtime(entry, platform, root)
+    category = 'bin-rpi' if entry['rpi'] else 'bin'
+    if profile:
+        exe = profile.get('interpreter')
+        env = profile.get('environment','native')
+        category = profile['category']
+    name = entry['name']
+    command = target/category/name
+    return dict(name=name, title=entry.get('title',name), description=entry.get('description',''),
+                category=entry.get('category'), managed=bool(profile), environment=env,
+                interpreter=exe, command=str(command), path_resolution=shutil.which(name),
+                installed_version=profile['version'] if profile else None,
+                limitations=entry.get('limitations'), hardware=entry.get('hardware'),
+                native_build=build_requirements(entry), source_version=entry.get('version'))
+
+
+def display(report):
+    print(f"\n{report['platform_label']} | {report['action']} | {report['scope']} | {report['target']}")
+    print(f"Catalog: {report['catalog_count']} | Selected: {report['selected_count']}")
+    for row in report['applications']:
+        reason = row.get('reason','')
+        print(f"{row['status']:<20} {row['name']}" + (f" | {reason}" if reason else ''))
+        if row.get('source_version') and row['name'] == 'cam-preview':
+            print('  Source version: '+row['source_version'])
+        if row.get('installed_application_version'):
+            print('  Installed cam-preview version: '+row['installed_application_version'])
+        if provisioning := row.get('system_packages'):
+            if provisioning.get('index_refresh_required'):
+                print('  APT index refresh required to resolve: '+', '.join(provisioning['requested']))
+            else:
+                print('  System packages to add: '+(', '.join(provisioning['install']) or 'none'))
+        if 'command' in row:
+            present = f"installed {row['installed_version']}" if row['managed'] else 'no managed record'
+            print(f"  {row['interpreter'] or row['environment']} | {row['command']} | {present}")
+            if report['action'] == 'diagnose':
+                print(f"  PATH: {row['path_resolution'] or 'absent'}")
+                if row['path_resolution'] != row['command']:
+                    print('  LIMITED: command is absent or shadowed on PATH')
+            if row['native_build'] and report['action'] in ('install','update'):
+                print('  Native build: '+', '.join(row['native_build']['tools']))
+        for item in row.get('dependencies', []):
+            if item['status'] != 'available':
+                print(f"  {item['status']}: {item['kind']} {item['name']}"+
+                      (' (optional)' if item['optional'] else '')+
+                      (': '+item['detail'] if item['detail'] else ''))
+        if row.get('limitations'):
+            print('  LIMITED: '+row['limitations'])
+    if report.get('known_payload_bytes') is not None:
+        print(f"Selected Python payloads: approximately {report['known_payload_bytes']/1024**2:.1f} MiB before filesystem overhead and native binaries")
+    print('Result: '+report['result'])
+    print('  '+', '.join(f'{key}: {value}' for key,value in report['counts'].items()))
+    if report['native_build_failures']:
+        print(f"Native build failures: {report['native_build_failures']}")
+    if report['pending_hardware']:
+        print(f"PENDING HARDWARE ACCEPTANCE: {report['pending_hardware']} selected camera components")
+
+
+def run(a, entries, platform, *, plan):
+    a.plan = plan
+    names, excluded = selection(a, entries, platform)
+    managed = owned_names(a.target)
+    if a.all and a.action == "install":
+        names.extend(sorted(RETIRED_COMMANDS.intersection(managed)))
+    scope = ('all compatible' if a.action == 'install' else 'all managed') if a.all else a.category or 'individual'
+    report = dict(schema=1, installer_version=INSTALLER_VERSION, action=a.action, plan=plan, platform=platform,
+                  platform_label=PLATFORMS[platform], target=str(a.target), scope=scope,
+                  catalog_count=len(entries), selected_count=len(names), applications=[],
+                  managed_at_start=managed, known_payload_bytes=None)
+    sizes = None
+    if plan and a.action == 'install' and not a.repair:
+        try:
+            generic = sum(path.stat().st_size for path in source_files())
+            sizes = generic * sum(n in entries and not entries[n].get('native') and n != 'cam-imgcheck' for n in names)
+            if 'cam-imgcheck' in names:
+                pilot = json.loads((HERE.parent/'config/cam-imgcheck.json').read_text())
+                sizes += sum((ROOT/pilot['source']/name).stat().st_size for name in pilot['files'])
+        except (OSError,ValueError):
+            # Component validation below reports an incomplete source separately.
+            sizes = None
+    report['known_payload_bytes'] = sizes
+    rows = report['applications']
+    cache = {}
+    for index, name in enumerate(names,1):
+        if not plan and a.action != 'diagnose':
+            print(f'[{index}/{len(names)}] {a.action} {name}',flush=True)
+        row = dict(name=name, selected=True)
+        rows.append(row)
+        try:
+            old = owned(a.target,name)
+            entry = entries.get(name)
+            if (a.action == 'update' or getattr(a,'rebuild',False)) and not old:
+                raise ValueError('no managed installation; use install to select a new application')
+            if old and name in RETIRED_COMMANDS and a.action in ("install", "update"):
+                removal = argparse.Namespace(**{**vars(a), "action": "remove"})
+                status = python_component(removal, name, {}, platform, None)
+                row.update(status=status, reason="retired command; remove managed installation")
+                continue
+            if not entry and old:
+                entry = platform_entry(old)
+            if not entry:
+                raise ValueError('unknown application')
+            entry = dict(entry, name=name)
+            if a.action == 'update' and (name not in entries or not supported(entry,platform)):
+                raise ValueError('managed release has no supported update in this source')
+            root, reason = a.science_root, ''
+            if (platform == 'ubuntu' and a.action in ('install','update') and not entry['rpi']
+                    and not a.repair):
+                try:
+                    root = (Path(old['interpreter']).parents[3] if a.action == 'update' and not root
+                            and old.get('environment') == 'science' else science_root(root))
+                    if not root.is_absolute() or root != root.resolve() or not (root/'envs/science/conda-meta').is_dir():
+                        raise ValueError(f'{root} does not contain an existing science environment')
+                except ValueError as exc:
+                    root, reason = None, str(exc)
+            use_installed = a.action in ('diagnose','remove') or a.repair
+            row.update(describe(a.target, old if use_installed else None, entry, platform, root))
+            row['managed'] = bool(old)
+            row['installed_version'] = old['version'] if old else None
+            if name == 'cam-preview' and old and old.get('application_version'):
+                row['installed_application_version'] = old['application_version']
+            if entry.get('hardware') and not (a.action in ('remove','diagnose') and not old):
+                row['hardware_acceptance'] = 'PENDING HARDWARE ACCEPTANCE'
+            if entry.get('native') and platform == 'rpi' and a.action in ('install','update') and not a.repair:
+                if not old and os.path.lexists(a.target/'bin-rpi/cam-preview') and not native_journal(a.target).exists():
+                    raise ValueError('unowned preview binary exists; it will not be replaced')
+                if not old or getattr(a, 'rebuild', False):
+                    native_capacity()
+                system_packages = preview_deps.ensure(plan=plan)
+                row['system_packages'] = system_packages
+                if plan and (system_packages['install'] or system_packages.get('index_refresh_required')):
+                    native_capacity()
+                    row.update(status='READY', reason='install the listed system packages before compilation')
+                    continue
+            missing = []
+            inspect = a.action != 'remove' and not a.repair
+            if inspect and (a.action != 'diagnose' or old):
+                metadata = entry if not use_installed else dict(entry, python=list(dict.fromkeys(
+                    old.get('dependencies',[])+entry.get('python',[]))))
+                checks = dependencies(metadata, row['interpreter'], row['environment'], cache,
+                                      build=a.action != 'diagnose', reason=reason)
+                # Structural diagnostics still run if a runtime dependency is missing.
+                row['dependencies'] = checks
+                missing = blockers(checks)
+                if missing and a.action != 'diagnose':
+                    raise dependency_error(missing)
+            if missing:
+                python_component(a,name,{name:entry},platform,root,verify_runtime=False)
+                raise dependency_error(missing)
+            if entry.get('native'):
+                result = native_component(a, platform)
+            elif a.repair:
+                result = repair_link(a.target, old, plan)
+            else:
+                result = python_component(a,name,{name:entry},platform,root)
+            if result == 'SKIPPED':
+                row['reason'] = 'verified existing installation outside the ownership registry'
+            if result in ('INSTALLED','UPDATED'):
+                if current := owned(a.target,name):
+                    row.update(managed=True,installed_version=current['version'])
+                    if name == 'cam-preview' and current.get('application_version'):
+                        row['installed_application_version'] = current['application_version']
+            row.update(status=result or 'PASS')
+        except ERRORS as exc:
+            reason = str(exc).strip()
+            status = 'FAIL'
+            if isinstance(exc, MissingDependency):
+                status = 'MISSING DEPENDENCY'
+            elif isinstance(exc, NativeRebuildRequired):
+                status = 'REBUILD REQUIRED'
+            row.update(status=status,
+                       reason=reason.splitlines()[0] if reason else type(exc).__name__)
+            row['native_build_failure'] = any(label in reason for label in
+                ('Meson/Ninja build failed','USB Full native/build.sh failed'))
+            if name == 'cam-preview' and not plan and a.action in ('install','update') and not a.repair:
+                native_error(a.target,reason)
+    rows.extend(excluded)
+    report['counts'] = {status: sum(row['status'] == status for row in rows)
+                        for status in sorted({row['status'] for row in rows})}
+    report['native_build_failures'] = sum(bool(row.get('native_build_failure')) for row in rows)
+    report['pending_hardware'] = sum(bool(row.get('hardware_acceptance')) for row in rows)
+    failures = sum(row['status'] in ('FAIL','REBUILD REQUIRED','MISSING DEPENDENCY') or bool(row.get('requested')) for row in rows)
+    successes = sum(row['status'] not in ('FAIL','REBUILD REQUIRED','MISSING DEPENDENCY','UNSUPPORTED','SKIPPED') for row in rows)
+    result = 0 if not failures else 2 if successes else 1
+    report['result'] = ('SUCCESS','FAILED','PARTIAL')[result]
+    return report, result
 
 
 def main():
     os.umask(0o022)
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action',choices=['install','diagnose','update','remove','list'])
-    p.add_argument('--app',action='append',default=[])
-    p.add_argument('--target',type=Path,default=Path('/opt/sci'))
-    p.add_argument('--science-root',type=Path)
-    p.add_argument('--plan',action='store_true')
-    a=p.parse_args();entries=catalog()
-    if a.action=='list':
-        for name,d in entries.items():print(name, 'RPi native (optional)' if d.get('native') else 'Ubuntu science + native helpers' if name=='vrecorder-usb.py' else 'RPi /opt/rpi' if d['rpi'] else 'RPi lab314 / Ubuntu science',d['path'])
-        return
-    if not a.app or any(n not in entries for n in a.app) or len(set(a.app))!=len(a.app):
-        p.error('select known applications with --app NAME (see list)')
-    platform=system()
-    if a.target != a.target.resolve() or not a.target.is_absolute() or a.target==Path('/'):
-        raise ValueError('canonical absolute target required')
-    if a.target==ROOT or a.target.is_relative_to(ROOT) or ROOT.is_relative_to(a.target):
-        raise ValueError('overlapping source and target')
-    # Diagnostics is read-only and uses persisted interpreter selection.
-    root=science_root(a.science_root) if platform=='ubuntu' and a.action in ('install','update') and any(not entries[n]['rpi'] for n in a.app) else None
-    if root and (not root.is_absolute() or root!=root.resolve() or not (root/'envs/science/conda-meta').is_dir()):
-        raise ValueError('selected Science root does not contain an existing science environment')
-    lock=None
-    if a.action in ('install','update','remove') and not a.plan:
-        trust(a.target.parent)
-        # Keep bookkeeping inside the agreed prefix. The payload engine keeps
-        # its original parent-directory lock for its own publish operations.
-        for directory in (a.target,a.target/'lib',a.target/'lib/.sci-apps-v1'):
-            if directory.exists():trust(directory)
-            elif a.action=='remove':raise ValueError('no managed installation at '+str(a.target))
-            else:directory.mkdir(mode=0o755)
-        lock_path=a.target/'lib/.sci-apps-v1/manager.lock'
-        if lock_path.is_symlink():raise ValueError('symlinked lock refused')
-        fd=os.open(lock_path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
-        lock=os.fdopen(fd,'r+');fcntl.flock(lock,fcntl.LOCK_EX)
-    try:
-        results=[]
-        for name in a.app:
-            if a.action=='diagnose':
-                print('PATH lookup '+name+': '+str(shutil.which(name)))
-                if a.target==Path('/opt/sci') and shutil.which(name)!=str(a.target/('bin-rpi' if entries[name]['rpi'] else 'bin')/name):
-                    print('WARNING: command absent or shadowed on PATH; use the existing sci-path.sh settings')
-            try:
-                if entries[name].get('native'):
-                    native_component(a, platform)
-                else:
-                    python_component(a,name,entries,platform,root)
-                results.append((name,'PASS',''))
-            except (ValueError,OSError,subprocess.SubprocessError) as exc:
-                reason=str(exc)
-                results.append((name,'FAIL',reason))
-                print('ERROR '+name+': '+reason, file=sys.stderr, flush=True)
-                if name=='cam-preview' and not a.plan and a.action in ('install','update'):
-                    native_error(a.target,reason)
-        failed=sum(status=='FAIL' for _,status,_ in results)
-        print('\nSUMMARY: '+('SUCCESS' if not failed else 'PARTIAL' if failed<len(results) else 'FAILED'),flush=True)
-        for name,status,reason in results: print(status,name,reason.splitlines()[0] if reason else '',flush=True)
-        return 0 if not failed else 2 if failed<len(results) else 1
-    finally:
-        if lock:lock.close()
+    parser, a = parse_args()
+    entries = catalog()
+    if a.action == 'list':
+        if a.json:
+            print(json.dumps(dict(schema=1, installer_version=INSTALLER_VERSION, categories=CATEGORIES, applications=available_catalog(entries)), indent=2))
+        else:
+            for name, entry in entries.items():
+                print(f'{name:25} {", ".join(entry["platforms"]):12} {entry["description"]}')
+        return 0
+    platform = system()
+    if a.remove_build_deps:
+        if platform != 'rpi':
+            parser.error('cam-preview build dependencies are managed only on Raspberry Pi OS')
+        result = preview_deps.cleanup(plan=a.plan, approved=a.approve_remove_build_deps)
+        if a.json:
+            print(json.dumps(result, indent=2))
+        else:
+            print('Build packages selected for removal: '+(', '.join(result['remove']) or 'none'))
+            for name, reason in result['retain'].items():
+                print(f'Keeping {name}: {reason}')
+        return 0
+    if a.with_cam_preview and platform != 'rpi':
+        parser.error('--with-cam-preview requires Raspberry Pi OS')
+    target_check(a.target)
+    unknown = set(a.app)-entries.keys()
+    if a.action != 'install':
+        unknown -= set(owned_names(a.target))
+    if unknown:
+        parser.error('unknown application: '+', '.join(sorted(unknown)))
+    if not (a.app or a.all or a.category):
+        if a.action != 'install' or a.json or not (sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.error('select --all, --category or --app NAME; argumentless install requires a terminal')
+        try:
+            if not prompt(a,entries,platform):
+                return 0
+            only_plan = a.plan
+            report, result = run(a,entries,platform,plan=True)
+            display(report)
+            if only_plan:
+                return result
+            if result == 1 or input('Apply this installation plan? [y/N] ').strip().lower() not in ('y','yes'):
+                return result if result == 1 else 0
+            a.plan = False
+        except (EOFError,KeyboardInterrupt):
+            print('Installation cancelled.')
+            return 0
+    plan = a.plan
+    write = not plan and a.action != 'diagnose' and (a.action == 'install' or bool(owned_names(a.target)))
+    with manager_lock(a.target, write):
+        report, result = run(a,entries,platform,plan=plan)
+    if a.json:
+        print(json.dumps(report, indent=2))
+    else:
+        display(report)
+    return result
 
 
-def python_component(a, name, entries, platform, root):
-    old=owned(a.target,name)
-    with tempfile.TemporaryDirectory(prefix='sci-apps-',dir='/dev/shm' if platform=='rpi' else '/tmp') as tmp:
-        work=Path(tmp)
+def release_path(target, profile):
+    return target/'lib'/(profile['name']+'-'+profile['version'])
+
+
+def check_command(target, profile, *, allow_absent=False):
+    runtime = release_path(target,profile)
+    entry = 'apps/cam-preview' if profile.get('kind') == 'native' else profile['entry']
+    command = target/profile['category']/profile['name']
+    link = '../lib/'+runtime.name+'/'+entry
+    if command.is_symlink():
+        if os.readlink(command) != link or command.lstat().st_uid != target.stat().st_uid:
+            raise ValueError('command symlink does not match the owned relative path: '+str(command))
+    elif command.exists() or not allow_absent:
+        raise ValueError('managed command is missing or foreign: '+str(command))
+    return command, link
+
+
+def repair_link(target, profile, plan):
+    if not profile:
+        raise ValueError('repair requires an existing ownership record')
+    command, link = check_command(target,profile,allow_absent=True)
+    runtime = release_path(target,profile)
+    if runtime.stat().st_uid != target.stat().st_uid:
+        raise ValueError('payload ownership differs from the installation prefix')
+    if profile.get('kind') == 'native':
+        native_tree(target,profile,check_link=False)
+    else:
+        trust(runtime)
+        payload.validate(profile,runtime,installed=True)
+    if command.is_symlink():
+        return 'KEEP'
+    if plan:
+        return 'READY'
+    command.parent.mkdir(mode=0o755,exist_ok=True)
+    trust(command.parent)
+    command.symlink_to(link)
+    return 'REPAIRED'
+
+
+def python_component(a, name, entries, platform, root, *, verify_runtime=True):
+    old = owned(a.target,name)
+    with tempfile.TemporaryDirectory(prefix='sci-apps-',dir=work_directory()) as tmp:
+        work = Path(tmp)
         if a.action in ('diagnose','remove'):
             if old is None:
-                if name=='cam-imgcheck' and a.action=='diagnose':
-                    old=json.loads((HERE.parent/'config/cam-imgcheck.json').read_text())
-                    print('Existing pilot: verified only; not adopted or owned by this installer')
-                else:raise ValueError('not managed by this installer: '+name)
-            if old['environment']=='science':os.environ['SCIENCE_APP_PYTHON']=old['interpreter']
-            engine(old,ROOT,a.target,'verify' if a.action=='diagnose' or a.plan else 'remove',work)
-            if a.action=='remove' and not a.plan:statefile(a.target,name).unlink()
-            return
-        if name=='vrecorder-usb.py' and a.plan:
-            if platform!='ubuntu':raise ValueError('USB Full native packaging requires Ubuntu')
-            usb_build_environment(str(root/'envs/science/bin/python3'))
-            if old:engine(old,ROOT,a.target,'verify',work)
-            print('PLAN USB Full: existing native/build.sh, selected science SDK, two executable helpers; no compilation')
-            return
-        new,source=build(name,entries[name],platform,root,work)
-        if old is None or old==new:
-            engine(new,source,a.target,'plan',work)
-        else:
-            specfile=work/'profile.json';specfile.write_text(json.dumps(new))
-            subprocess.run(['/usr/bin/python3','-IB',str(HERE/'sci_payload.py'),'preflight',str(specfile),str(source)],check=True)
+                if name == 'cam-imgcheck' and a.action == 'diagnose':
+                    pilot = json.loads((HERE.parent/'config/cam-imgcheck.json').read_text())
+                    engine(pilot,ROOT,a.target,'verify',work)
+                    return 'SKIPPED'
+                raise ValueError('not managed by this installer: '+name)
+            check_command(a.target,old)
+            if release_path(a.target,old).stat().st_uid != a.target.stat().st_uid:
+                raise ValueError('payload ownership differs from the installation prefix')
+            mode = 'verify' if a.action == 'diagnose' and verify_runtime else 'remove-plan'
+            if a.action == 'remove' and not a.plan:
+                mode = 'remove'
+            engine(old,ROOT,a.target,mode,work)
+            if a.action == 'remove' and not a.plan:
+                statefile(a.target,name).unlink()
+                return 'REMOVED'
+            return 'PASS' if a.action == 'diagnose' else 'READY'
+        if name == 'vrecorder-usb.py' and not old and os.path.lexists(a.target/'bin'/name):
+            raise ValueError('unmanaged command already exists: '+str(a.target/'bin'/name))
+        if name == 'vrecorder-usb.py' and a.plan:
+            if old:
+                check_command(a.target,old)
+                engine(old,ROOT,a.target,'remove-plan',work)
+            return 'READY'
+        new, source = build(name,entries[name],platform,root,work)
         if old is not None:
-            engine(old,ROOT,a.target,'verify',work)
-            if old==new:
-                print('KEEP '+name);return
-            if a.action!='update':raise ValueError('different installed release; use update')
+            check_command(a.target,old)
+            if release_path(a.target,old).stat().st_uid != a.target.stat().st_uid:
+                raise ValueError('payload ownership differs from the installation prefix')
+            engine(old,ROOT,a.target,'remove-plan',work)
+            if old == new:
+                engine(old,ROOT,a.target,'verify',work)
+                return 'KEEP'
+            if a.action != 'update':
+                raise ValueError('different installed release; use update')
+            specfile = work/'profile.json'
+            specfile.write_text(json.dumps(new))
+            payload.validate_profile(new)
+            payload.validate(new,source/new['source'])
+            release = release_path(a.target,new)
+            if release != release_path(a.target,old) and (release.exists() or release.is_symlink()):
+                raise ValueError('new release path already exists: '+str(release))
         else:
-            command=a.target/new['category']/name
+            command = a.target/new['category']/name
+            engine(new,source,a.target,'plan',work)
             if command.exists() or command.is_symlink():
-                # Preserve existing pilot or any other install; never adopt implicitly.
-                engine(new,source,a.target,'verify',work)
-                print('KEEP external installation; not owned: '+name);return
-        if a.plan:return
-        backup=work/'rollback';backup.mkdir()
+                return 'SKIPPED'
+        if a.plan:
+            return 'READY'
+        backup = work/'rollback'
+        backup.mkdir()
         if old:
-            installed=a.target/'lib'/(old['name']+'-'+old['version'])
-            cached=backup/old['source'];shutil.copytree(installed,cached)
-            entry=cached/old['entry'];data=entry.read_bytes()
+            cached = backup/old['source']
+            shutil.copytree(release_path(a.target,old),cached)
+            entry = cached/old['entry']
+            data = entry.read_bytes()
             entry.write_bytes(b'#!/usr/bin/env python3\n'+data.partition(b'\n')[2])
             engine(old,ROOT,a.target,'remove',work)
         try:
             engine(new,source,a.target,'install',work)
             save(a.target,new)
         except BaseException:
-            # New payload engine already rolls back its own partial publish.
-            if (a.target/new['category']/name).is_symlink():engine(new,source,a.target,'remove',work)
-            if old:engine(old,backup,a.target,'install',work)
+            if (a.target/new['category']/name).is_symlink():
+                engine(new,source,a.target,'remove',work)
+            if old:
+                engine(old,backup,a.target,'install',work)
             raise
+        return 'UPDATED' if old else 'INSTALLED'
+
+class NativeRebuildRequired(ValueError):
+    """The owned binary or its camera stack needs a target rebuild."""
+
+
+def validate_native_profile(profile):
+    files = profile.get('files')
+    if (profile.get('name') != 'cam-preview' or profile.get('category') != 'bin-rpi'
+            or profile.get('kind') != 'native' or not isinstance(files, dict)
+            or 'apps/cam-preview' not in files or not isinstance(profile.get('version'), str)
+            or not re.fullmatch(payload.IDENT, profile['version'])):
+        raise ValueError('invalid native ownership profile')
+    for filename, digest in files.items():
+        payload.relative(filename)
+        if not isinstance(digest, str) or not re.fullmatch('[a-f0-9]{64}', digest):
+            raise ValueError('invalid native SHA-256: '+filename)
+
+
+def native_record(path, data):
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            json.dump(data, out)
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
 
 def native_error(target, reason):
-    """Persist the optional component's last failure, without touching its binary."""
+    """Persist the last failure without replacing an installed executable."""
     try:
-        for directory in (target,target/'lib',target/'lib/.sci-apps-v1'):
-            if directory.exists(): trust(directory)
-            else: directory.mkdir(mode=0o755)
-        path=target/'lib/.sci-apps-v1/cam-preview-last-error.json'
-        if path.is_symlink():raise ValueError('symlinked failure record refused')
-        path.write_text(json.dumps(dict(component='cam-preview',status='failed',reason=reason[-65536:])))
-        path.chmod(0o644)
-    except (OSError,ValueError) as exc:
-        print('ERROR: could not persist optional component diagnostic: '+str(exc),file=sys.stderr)
+        folder = statefile(target, 'cam-preview').parent
+        folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+        trust(folder)
+        native_record(folder/'cam-preview-last-error.json',
+                      dict(component='cam-preview', status='failed', reason=reason[-65536:]))
+    except (OSError, ValueError) as exc:
+        print('Could not persist optional preview diagnostic: '+str(exc), file=sys.stderr)
 
 
-def native_tree(target, profile):
-    payload.relative('cam-preview-'+profile['version'])
-    runtime=target/'lib'/('cam-preview-'+profile['version'])
+def native_tree(target, profile, *, check_link=True, retiring=False):
+    validate_native_profile(profile)
+    runtime = release_path(target, profile)
     trust(runtime)
-    expected=set(profile['files'])
-    if any(f.is_symlink() or f.is_dir() and f.stat().st_mode & 0o022 for f in runtime.rglob('*')):
-        raise ValueError('untrusted native runtime directory or symlink')
-    actual={str(f.relative_to(runtime)) for f in runtime.rglob('*') if not f.is_dir()}
-    if actual!=expected:raise ValueError('native installed file list differs')
-    for name,sha in profile['files'].items():
-        payload.relative(name)
-        f=runtime/name
-        if f.is_symlink() or not f.is_file() or hashlib.sha256(f.read_bytes()).hexdigest()!=sha:
-            raise ValueError('native checksum mismatch: '+str(f))
-        if f.stat().st_mode & 0o777 != (0o755 if name=='apps/cam-preview' else 0o644):
-            raise ValueError('native permissions mismatch: '+str(f))
-    command=target/'bin-rpi/cam-preview'
-    if not command.is_symlink() or command.resolve()!=runtime/'apps/cam-preview':
-        raise ValueError('native command is missing or foreign')
+    expected = profile['files']
+    owner = target.stat().st_uid
+    if runtime.stat().st_uid != owner or stat.S_IMODE(runtime.stat().st_mode) != 0o755:
+        raise ValueError('native runtime ownership or permissions mismatch')
+    actual = set()
+    expected_dirs = {parent for name in expected for parent in Path(name).parents if parent != Path('.')}
+    for item in runtime.rglob('*'):
+        path = item.relative_to(runtime)
+        info = item.lstat()
+        if info.st_uid != owner or item.is_symlink():
+            raise ValueError('untrusted native runtime entry: '+str(item))
+        if item.is_dir():
+            if path not in expected_dirs or stat.S_IMODE(info.st_mode) != 0o755:
+                raise ValueError('unexpected native directory: '+str(item))
+            continue
+        name = str(path)
+        if name not in expected or not stat.S_ISREG(info.st_mode):
+            raise ValueError('native installed file list differs')
+        if hashlib.sha256(item.read_bytes()).hexdigest() != expected[name]:
+            raise ValueError('native checksum mismatch: '+str(item))
+        if stat.S_IMODE(info.st_mode) != (0o755 if name == 'apps/cam-preview' else 0o644):
+            raise ValueError('native permissions mismatch: '+str(item))
+        actual.add(name)
+    if not retiring and actual != expected.keys():
+        raise ValueError('native installed file list differs')
+    if check_link:
+        check_command(target, profile)
     return runtime
 
 
-def native_smoke(runtime):
-    # No camera or preview window is opened by --help. Check plugins as well.
-    for f in [runtime/'apps/cam-preview',*runtime.rglob('*.so')]:
-        result=subprocess.run(['/usr/bin/ldd',str(f)],capture_output=True,text=True,timeout=30)
-        if result.returncode or 'not found' in result.stdout+result.stderr:
-            raise ValueError('native loader check failed: '+str(f)+'\n'+result.stdout+result.stderr)
-    subprocess.run([str(runtime/'apps/cam-preview'),'--help'],check=True,stdout=subprocess.DEVNULL,timeout=30)
+def native_build_identity():
+    """For system-prefix installations drop privileges before invoking Meson."""
+    if os.geteuid() != 0:
+        return {}
+    import pwd
+    uid = int(os.environ.get('SUDO_UID') or 0)
+    user = pwd.getpwuid(uid) if uid else pwd.getpwnam('nobody')
+    if user.pw_uid == 0 or user.pw_gid == 0:
+        raise ValueError('unprivileged build account required')
+    return dict(user=user.pw_uid, group=user.pw_gid, extra_groups=[])
 
+
+def native_smoke(runtime):
+    """Check ELF resolution, all registered display backends and libcamera identity."""
+    staged = runtime.name == 'runtime'
+    identity = native_build_identity()
+    env = (dict(PATH='/usr/bin:/bin', HOME='/nonexistent') if identity else dict(os.environ))
+    env.update(LC_ALL='C', LD_BIND_NOW='1')
+    for key in ('LD_PRELOAD', 'LD_AUDIT', 'LD_LIBRARY_PATH'):
+        env.pop(key, None)
+    if staged:
+        env['LD_LIBRARY_PATH'] = str(runtime)
+    executable = runtime/'apps/cam-preview'
+    camera_libs = {}
+    for artifact in [executable, *sorted(runtime.rglob('*.so'))]:
+        result = subprocess.run(['/usr/bin/ldd', str(artifact)], cwd='/', env=env, capture_output=True,
+                                text=True, timeout=30, **identity)
+        if result.returncode or 'not found' in result.stdout+result.stderr:
+            raise NativeRebuildRequired('native loader check failed; rebuild required: '+str(artifact)+'\n'+result.stdout+result.stderr)
+        if artifact == executable:
+            mapping = dict(re.findall(r'^\s*(\S+) => (.+?) \(0x[\da-f]+\)', result.stdout, re.M))
+            core = [Path(path) for name, path in mapping.items() if name.startswith('librpicam_app.so')]
+            if len(core) != 1 or core[0].resolve().parent != runtime.resolve():
+                raise NativeRebuildRequired('native binary resolves an unexpected rpicam_app library; rebuild required')
+            camera_libs = {name: hashlib.sha256(Path(path).read_bytes()).hexdigest()
+                           for name, path in mapping.items() if re.match(r'libcamera(?:-base)?\.so\.', name)}
+    if not camera_libs:
+        raise NativeRebuildRequired('libcamera dependency missing; rebuild required')
+    for args in (['--help'], ['--version']+(['--preview-libs', str(runtime/'rpicam-apps-preview')] if staged else [])):
+        try:
+            result = subprocess.run([str(executable), *args], cwd='/', env=env, text=True, capture_output=True,
+                                    timeout=30, **identity)
+        except OSError as exc:
+            raise NativeRebuildRequired('preview execution failed; verify architecture, permissions and ABI: '+str(exc)) from exc
+        if result.returncode:
+            raise NativeRebuildRequired('preview '+args[0]+' failed; rebuild required: '+(result.stderr or result.stdout).strip())
+    version = result.stdout+result.stderr
+    if not all(item in version for item in ('rpicam-apps build:', 'libcamera build:', 'egl:1', 'drm:1')):
+        raise NativeRebuildRequired('native version or display plugin verification failed; rebuild required: '+version)
+    if staged:
+        expected = catalog()['cam-preview']['version']
+        if 'cam-preview version: '+expected not in version.splitlines():
+            raise NativeRebuildRequired('staged cam-preview does not report the catalog version '+expected)
+    return camera_libs
+
+
+def native_verify(runtime, profile):
+    current = native_smoke(runtime)
+    if 'libcamera_abi' in profile and current != profile['libcamera_abi']:
+        raise NativeRebuildRequired('installed libcamera differs from the verified build; rebuild required')
 
 def native_build(target):
     """Reuse the vendored Meson/Ninja project and its historical feature options."""
     source=ROOT/'platform/raspberry-pi/cam-preview/rpicam-apps'
-    for tool in ('meson','ninja','pkg-config','c++'):
-        if not shutil.which(tool):raise ValueError('optional preview build tool missing: '+tool)
-    packages=['libcamera','libexif','libjpeg','libtiff-4','libpng','libdrm','x11','epoxy']
-    versions=[]
-    for package in packages:
-        result=subprocess.run(['pkg-config','--modversion',package],capture_output=True,text=True)
-        if result.returncode:raise ValueError('optional preview development dependency missing: '+package+'; provision it with the Trixie base installer')
-        versions.append([package,result.stdout.strip()])
+    checks = preview_checks()
+    if missing := blockers(checks):
+        raise dependency_error(missing)
+    versions = [[item['name'],item['value']] for item in checks
+                if item['kind'] == 'native development library' and item['name'] in PREVIEW_LIBS]
     abi=[versions,subprocess.check_output(['c++','--version'],text=True).splitlines()[0]]
     files={str(f.relative_to(source)):hashlib.sha256(f.read_bytes()).hexdigest()
            for f in sorted(source.rglob('*')) if f.is_file() and 'build' not in f.relative_to(source).parts and '.git' not in f.parts}
     if not files or any(f.is_symlink() for f in source.rglob('*')):
         raise ValueError('missing or symlinked preview source')
-    version='1.0.'+hashlib.sha256(json.dumps([files,abi,str(target),'meson-drm-egl-deprecations-v1'],sort_keys=True).encode()).hexdigest()[:12]
+    version='1.0.'+hashlib.sha256(json.dumps([files,abi,str(target),'meson-drm-egl-verified-v2'],sort_keys=True).encode()).hexdigest()[:12]
     return source,version
 
 
-def native_component(a, platform):
-    if platform!='rpi':raise ValueError('cam-preview requires Raspberry Pi; it is optional')
-    old=owned(a.target,'cam-preview')
-    failure=a.target/'lib/.sci-apps-v1/cam-preview-last-error.json'
-    if failure.is_symlink():raise ValueError('symlinked optional failure record refused')
-    if a.action in ('diagnose','remove'):
-        if not old or old.get('kind')!='native':
-            if failure.is_file() and not failure.is_symlink():
-                detail=json.loads(failure.read_text()).get('reason','unknown build failure')
-                print(detail)
-                raise ValueError('last optional build failed; no managed preview binary: '+detail.splitlines()[0])
-            raise ValueError('cam-preview is not managed by this installer')
-        runtime=native_tree(a.target,old)
-        if a.action=='diagnose' or a.plan:
-            native_smoke(runtime)
-            native_build(a.target)
-            if failure.is_symlink():raise ValueError('symlinked optional failure record refused')
-            if failure.exists():raise ValueError('previous optional build failed; working binary retained: '+failure.read_text())
-        else:
-            (a.target/'bin-rpi/cam-preview').unlink()
-            shutil.rmtree(runtime)
-            statefile(a.target,'cam-preview').unlink()
-            failure.unlink(missing_ok=True)
-        return
-    source,version=native_build(a.target)
-    if old:
-        runtime=native_tree(a.target,old)
-        if old['version']==version:
-            native_smoke(runtime)
-            if not a.plan:failure.unlink(missing_ok=True)
-            print('KEEP cam-preview');return
-        if a.action!='update':raise ValueError('different native release installed; use update')
-    elif (a.target/'bin-rpi/cam-preview').exists() or (a.target/'bin-rpi/cam-preview').is_symlink():
-        raise ValueError('unowned preview binary exists; it will not be replaced')
-    if a.plan:
-        print('PLAN optional cam-preview: Meson/Ninja, two jobs, /opt/sci/bin-rpi command, same-fork runtime libraries');return
-    # Build in RAM; do not assume /tmp is RAM on all Raspberry Pis.
+def native_capacity():
+    # The native build and its bounded workspace stay on /dev/shm.
     if shutil.disk_usage('/dev/shm').free < 512*1024**2:
-        raise ValueError('optional preview build needs at least 512 MiB free in /dev/shm')
+        raise MissingDependency('cam-preview requires 512 MiB free on /dev/shm')
     available=next(int(line.split()[1])*1024 for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:'))
-    if available < 2*1024**3:raise ValueError('optional preview build needs 2 GiB available RAM for two compiler jobs')
-    final=a.target/'lib'/('cam-preview-'+version)
-    if final.exists() or final.is_symlink():raise ValueError('native release path already exists: '+str(final))
-    command=a.target/'bin-rpi/cam-preview'
-    with tempfile.TemporaryDirectory(prefix='sci-preview-',dir='/dev/shm') as tmp:
-        work=Path(tmp);build=work/'build';log=work/'build.log'
-        options=['-Denable_drm=enabled','-Denable_egl=enabled','-Denable_qt=disabled','-Denable_libav=disabled',
-                 '-Denable_opencv=disabled','-Denable_tflite=disabled','-Denable_hailo=disabled','-Denable_imx500=false',
-                 '-Ddisable_rpi_features=false','-Dneon_flags=auto','--wrap-mode=nodownload',
-                 '--prefix='+str(final),'--libdir=.', '-Dcpp_args=-Wno-error=deprecated-declarations', '-Dcpp_link_args=-Wl,-rpath,'+str(final)]
-        with log.open('w') as output:
+    if available < 2*1024**3:
+        raise MissingDependency('cam-preview requires 2 GiB available RAM for two compiler jobs')
+    if not os.access('/dev/shm',os.W_OK | os.X_OK):
+        raise MissingDependency('cam-preview requires writable /dev/shm')
+
+
+def native_work_prefix(target):
+    return '.spi-preview-'+hashlib.sha256(os.fsencode(target)).hexdigest()[:16]+'-'
+
+
+def native_inventory(work):
+    """Identify generated staging entries without following links."""
+    entries = {}
+    for path in work.rglob('*'):
+        rel = str(path.relative_to(work))
+        if rel in ('.spi-native-workspace', '.spi-native-files'):
+            continue
+        if path.is_symlink():
+            value = 'link '+os.readlink(path)
+        elif path.is_dir():
+            value = 'directory'
+        elif path.is_file():
+            with path.open('rb') as stream:
+                value = hashlib.file_digest(stream, 'sha256').hexdigest()
+        else:
+            raise ValueError('unexpected staging entry: '+str(path))
+        entries[rel] = value
+    return entries
+
+
+def native_stamp(work):
+    native_record(work/'.spi-native-files', native_inventory(work))
+
+
+def native_workspaces(target, *, clean):
+    for parent in (Path('/dev/shm'), target/'lib'):
+        for path in parent.glob(native_work_prefix(target)+'*'):
+            marker = path/'.spi-native-workspace'
+            if (path.is_symlink() or not path.is_dir() or path.stat().st_uid != os.geteuid()
+                    or stat.S_IMODE(path.stat().st_mode) not in (0o700, 0o711)
+                    or marker.is_symlink() or not marker.is_file()
+                    or marker.stat().st_uid != os.geteuid() or marker.read_text() != str(target)):
+                continue
+            if not clean:
+                raise ValueError('interrupted cam-preview staging: '+str(path))
+            inventory = path/'.spi-native-files'
+            if os.path.lexists(inventory):
+                info = inventory.lstat()
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or info.st_uid != os.geteuid() or info.st_mode & 0o022):
+                    raise ValueError('untrusted staging inventory: '+str(path))
+                expected = json.loads(inventory.read_text(), object_pairs_hook=payload.unique)
+            else:
+                expected = {}
+            actual = native_inventory(path)
+            if not isinstance(expected, dict) or any(expected.get(k) != v for k, v in actual.items()):
+                raise ValueError('interrupted build has unverified files; inspect the retained workspace: '+str(path))
+            shutil.rmtree(path)
+
+
+@contextmanager
+def native_workspace(target, parent):
+    with tempfile.TemporaryDirectory(prefix=native_work_prefix(target), dir=parent) as tmp:
+        folder = Path(tmp)
+        (folder/'.spi-native-workspace').write_text(str(target))
+        yield folder
+
+
+def native_journal(target):
+    return statefile(target, 'cam-preview').with_name('.cam-preview-transaction')
+
+
+def native_transaction(target, old, new):
+    native_record(native_journal(target), dict(target=str(target), old=old, new=new))
+
+
+def native_recover(target, *, apply):
+    """Finish a committed switch or undo a switch with the previous receipt."""
+    journal = native_journal(target)
+    if not os.path.lexists(journal):
+        return
+    info = journal.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != target.stat().st_uid
+            or info.st_nlink != 1 or info.st_mode & 0o022):
+        raise ValueError('untrusted native transaction journal')
+    if not apply:
+        raise ValueError('interrupted cam-preview transaction; retry installation or removal')
+    record = json.loads(journal.read_text(), object_pairs_hook=payload.unique)
+    if not isinstance(record, dict) or record.get('target') != str(target):
+        raise ValueError('native transaction target mismatch')
+    old, new = record['old'], record['new']
+    for profile in (old, new):
+        if profile is not None:
+            validate_native_profile(profile)
+    current = owned(target, 'cam-preview')
+    if current not in (old, new) or old == new or (old and new and old['version'] == new['version']):
+        raise ValueError('inconsistent native transaction receipts')
+    other = old if current == new else new
+    command = target/'bin-rpi/cam-preview'
+    def destination(profile):
+        return '../lib/'+release_path(target, profile).name+'/apps/cam-preview'
+    if command.is_symlink():
+        if (command.lstat().st_uid != target.stat().st_uid
+                or os.readlink(command) not in [destination(p) for p in (old,new) if p]):
+            raise ValueError('foreign command conflicts with pending native transaction')
+    elif command.exists():
+        raise ValueError('foreign command conflicts with pending native transaction')
+    if current:
+        native_tree(target, current, check_link=False)
+        if not command.is_symlink() or os.readlink(command) != destination(current):
+            with native_workspace(target, target/'lib') as stage:
+                replacement = stage/'link'
+                replacement.symlink_to(destination(current))
+                os.replace(replacement, command)
+    else:
+        command.unlink(missing_ok=True)
+    if other and os.path.lexists(release_path(target, other)):
+        retired = native_tree(target, other, check_link=False, retiring=True)
+        shutil.rmtree(retired)
+    journal.unlink()
+
+
+def native_compile(source, final, work):
+    build = work/'build'
+    log = work/'build.log'
+    options = ['-Denable_drm=enabled', '-Denable_egl=enabled', '-Denable_qt=disabled',
+               '-Denable_libav=disabled', '-Denable_opencv=disabled', '-Denable_tflite=disabled',
+               '-Denable_hailo=disabled', '-Denable_imx500=false', '-Ddisable_rpi_features=false',
+               '-Dneon_flags=auto', '--wrap-mode=nodownload', '--prefix='+str(final), '--libdir=.',
+               '-Dcpp_args=-Wno-error=deprecated-declarations', '-Dcpp_link_args=-Wl,-rpath,'+str(final)]
+    identity = native_build_identity()
+    env = dict(os.environ, TMPDIR=str(work))
+    if identity:
+        # The build account cannot traverse the private checkout of a sudo caller.
+        # The outer workspace and marker stay owned by the installing account.
+        work.chmod(0o711)
+        snapshot = work/'source'
+        shutil.copytree(source, snapshot)
+        for path in (snapshot, *snapshot.rglob('*')):
+            path.chmod(0o755 if path.is_dir() or os.access(path, os.X_OK) else 0o644)
+        source = snapshot
+        build.mkdir()
+        os.chown(build, identity['user'], identity['group'])
+        env = dict(PATH='/usr/bin:/bin', HOME=str(build), TMPDIR=str(build), LC_ALL='C.UTF-8')
+    with log.open('w') as output:
+        try:
+            for command, timeout in ((['meson','setup',str(build),str(source),*options], 180),
+                                     (['meson','compile','-C',str(build),'-j','2','cam-preview',
+                                       'egl-preview','drm-preview','core-postproc'], 900)):
+                subprocess.run(command, env=env, cwd=build if identity else work,
+                               stdout=output, stderr=subprocess.STDOUT, check=True, timeout=timeout, **identity)
+        except subprocess.SubprocessError as exc:
+            raise ValueError('optional cam-preview Meson/Ninja build failed: '+str(exc)+'\n'+log.read_text(errors='replace')[-60000:]) from exc
+    return build
+
+
+def native_stage(source, build, stage):
+    stage.mkdir(mode=0o755)
+    artifacts = [build/'apps/cam-preview']
+    for candidate in sorted(build.rglob('*.so*')):
+        if candidate.is_file():
+            if not candidate.resolve().is_relative_to(build):
+                raise ValueError('native build produced an external library link')
+            with candidate.open('rb') as stream:
+                if stream.read(4) == b'\x7fELF':
+                    artifacts.append(candidate)
+    for artifact in artifacts:
+        if not artifact.resolve().is_relative_to(build):
+            raise ValueError('native build produced an external artifact')
+        rel = artifact.relative_to(build)
+        if rel.parts[0] == 'preview':
+            rel = Path('rpicam-apps-preview')/artifact.name
+        elif rel.parts[0] == 'post_processing_stages':
+            rel = Path('rpicam-apps-postproc')/artifact.name
+        dst = stage/rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(artifact, dst)
+        dst.chmod(0o755 if rel == Path('apps/cam-preview') else 0o644)
+    shutil.copyfile(source/'license.txt', stage/'license.txt')
+    (stage/'license.txt').chmod(0o644)
+    return {str(f.relative_to(stage)): hashlib.sha256(f.read_bytes()).hexdigest()
+            for f in stage.rglob('*') if f.is_file()}
+
+
+def native_component(a, platform):
+    if platform != 'rpi':
+        raise ValueError('cam-preview requires Raspberry Pi')
+    mutate = not a.plan and a.action != 'diagnose'
+    native_recover(a.target, apply=mutate)
+    native_workspaces(a.target, clean=mutate)
+    old = owned(a.target, 'cam-preview')
+    failure = statefile(a.target, 'cam-preview-last-error')
+    if failure.is_symlink():
+        raise ValueError('symlinked optional failure record refused')
+    command = a.target/'bin-rpi/cam-preview'
+    if old is None and os.path.lexists(command):
+        raise ValueError('unowned preview binary exists; it will not be replaced')
+    if getattr(a, 'repair', False):
+        if old:
+            native_verify(native_tree(a.target, old, check_link=False), old)
+        return repair_link(a.target, old, a.plan)
+    if a.action in ('diagnose','remove'):
+        if not old:
+            if a.action == 'remove':
+                if mutate:
+                    failure.unlink(missing_ok=True)
+                return 'ABSENT'
+            if failure.is_file():
+                detail = json.loads(failure.read_text()).get('reason','unknown build failure')
+                raise ValueError('last optional build failed; no managed preview binary: '+detail.splitlines()[0])
+            return 'OPTIONAL NOT INSTALLED'
+        runtime = native_tree(a.target, old)
+        if a.action == 'diagnose':
+            native_verify(runtime, old)
+            if failure.is_file():
+                raise ValueError('previous optional build failed; working binary retained: '+failure.read_text())
+            return 'PASS'
+        if a.plan:
+            return 'READY'
+        native_transaction(a.target, old, None)
+        statefile(a.target, 'cam-preview').unlink()
+        native_recover(a.target, apply=True)
+        failure.unlink(missing_ok=True)
+        return 'REMOVED'
+    source, build_id = native_build(a.target)
+    force = getattr(a, 'rebuild', False)
+    if old:
+        runtime = native_tree(a.target, old)
+        same = old.get('build_id', old['version']) == build_id
+        if same and not force:
             try:
-                subprocess.run(['meson','setup',str(build),str(source),*options],stdout=output,stderr=subprocess.STDOUT,check=True,timeout=180)
-                subprocess.run(['meson','compile','-C',str(build),'-j','2'],stdout=output,stderr=subprocess.STDOUT,check=True,timeout=900)
-            except subprocess.SubprocessError as exc:
-                raise ValueError('optional cam-preview Meson/Ninja build failed: '+str(exc)+'\n'+log.read_text(errors='replace')[-60000:]) from exc
-        for directory in (a.target,a.target/'bin',a.target/'bin-rpi',a.target/'lib'):
-            if directory.exists():trust(directory)
-            else:directory.mkdir(mode=0o755)
-        with tempfile.TemporaryDirectory(prefix='.install-cam-preview-',dir=a.target/'lib') as stage:
-            staged=Path(stage)/'runtime';staged.mkdir(mode=0o755)
-            artifacts=[build/'apps/cam-preview',*sorted(f for f in build.rglob('*') if f.is_file() and '.so' in f.name and f.read_bytes()[:4]==b'\x7fELF')]
-            for f in artifacts:
-                rel=f.relative_to(build)
-                if rel.parts[0]=='preview':rel=Path('rpicam-apps-preview')/f.name
-                elif rel.parts[0]=='post_processing_stages':rel=Path('rpicam-apps-postproc')/f.name
-                dst=staged/rel;dst.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(f,dst)
-                dst.chmod(0o755 if rel==Path('apps/cam-preview') else 0o644)
-            shutil.copyfile(source/'license.txt',staged/'license.txt');(staged/'license.txt').chmod(0o644)
-            profile=dict(kind='native',name='cam-preview',version=version,category='bin-rpi',
-                         files={str(f.relative_to(staged)):hashlib.sha256(f.read_bytes()).hexdigest() for f in staged.rglob('*') if f.is_file()})
-            native_smoke(staged)
-            previous=os.readlink(command) if old else None
-            link=Path(stage)/'command';link.symlink_to('../lib/'+final.name+'/apps/cam-preview')
-            published=False;switched=False
+                native_verify(runtime, old)
+            except NativeRebuildRequired:
+                if a.action != 'update':
+                    raise
+            else:
+                if mutate:
+                    failure.unlink(missing_ok=True)
+                return 'KEEP'
+        if a.action != 'update' and not force:
+            raise ValueError('different native release installed; use update')
+    native_capacity()
+    # A forced rebuild needs its own final plugin path while the old release runs.
+    version = build_id+'.r' if old and old['version'] == build_id else build_id
+    final = a.target/'lib'/('cam-preview-'+version)
+    if os.path.lexists(final):
+        raise ValueError('native release path already exists: '+str(final))
+    if a.plan:
+        return 'READY'
+    with native_workspace(a.target, '/dev/shm') as work:
+        build = native_compile(source, final, work)
+        native_stamp(work)
+        for directory in (a.target/'bin-rpi', a.target/'lib', statefile(a.target,'cam-preview').parent):
+            directory.mkdir(mode=0o755, parents=True, exist_ok=True)
+            trust(directory)
+        with native_workspace(a.target, a.target/'lib') as stage:
+            if os.geteuid() == 0:
+                stage.chmod(0o711)
+            candidate = stage/'runtime'
+            files = native_stage(source, build, candidate)
+            profile = dict(kind='native', name='cam-preview', category='bin-rpi',
+                           version=version, build_id=build_id, files=files,
+                           application_version=catalog()['cam-preview']['version'])
+            profile['libcamera_abi'] = native_smoke(candidate)
+            link = stage/'command'
+            link.symlink_to('../lib/'+final.name+'/apps/cam-preview')
+            native_stamp(stage)
+            native_transaction(a.target, old, profile)
             try:
-                os.rename(staged,final);published=True
-                native_smoke(final)
-                if old:os.replace(link,command)
-                else:os.link(link,command,follow_symlinks=False)
-                switched=True
-                save(a.target,profile)
+                os.rename(candidate, final)
+                native_verify(final, profile)
+                if old:
+                    os.replace(link, command)
+                else:
+                    os.link(link, command, follow_symlinks=False)
+                save(a.target, profile)
             except BaseException:
-                if switched:
-                    if previous:
-                        restore=Path(stage)/'restore';restore.symlink_to(previous);os.replace(restore,command)
-                    else:command.unlink()
-                if published:shutil.rmtree(final)
+                native_recover(a.target, apply=True)
                 raise
+            native_recover(a.target, apply=True)
             failure.unlink(missing_ok=True)
-            if old:shutil.rmtree(a.target/'lib'/('cam-preview-'+old['version']))
-            print('Installed optional '+str(command))
+            return 'UPDATED' if old else 'INSTALLED'
 
 
 if __name__=='__main__':

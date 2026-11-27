@@ -31,7 +31,17 @@ Outputs are written to a timestamped ct-sweep-* directory:
 
 from __future__ import annotations
 
+VERSION = "0.2"
+PROGRAM_NAME = "ct-hysteresis-usb.py"
+
 # Resolve shared helpers relative to the source/payload, including symlinked commands.
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--version"]:
+        print(f"{PROGRAM_NAME} {VERSION}")
+        raise SystemExit(0)
+
 from pathlib import Path as _ModulePath
 import sys as _module_sys
 _shared_modules = _ModulePath(__file__).resolve().parents[3] / "shared" / "usb-tools" / "camera_tests_10"
@@ -53,8 +63,6 @@ import numpy as np
 import camera_usb
 import camera_usb_windows
 
-VERSION = "0.2"
-PROGRAM_NAME = "ct-hysteresis-usb.py"
 ROI_JSON_NAME = "roi.json"
 
 
@@ -455,7 +463,7 @@ def main() -> int:
         outdir = args.output_dir.expanduser().resolve() / f"ct-hysteresis-{stamp}"
         outdir.mkdir(parents=True, exist_ok=False)
 
-        print("ct-hysteresis-usb.py v0.1")
+        print(f"{PROGRAM_NAME} v{VERSION}")
         print("-" * 34)
         print(f"Camera:         {camera.get('name')}")
         print(f"Hardware:       {camera.get('key')}")

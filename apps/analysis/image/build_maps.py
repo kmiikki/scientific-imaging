@@ -9,35 +9,11 @@ First stage tool for turning per-image x- or y-direction profile CSVs
 (one row per image/file, one column per coordinate position) and
 rendering those maps as images.
 
-Key behaviors (as requested):
-- Read ALL CSV files in a folder (default: current directory).
-- Do NOT trust filename for orientation; detect from the first CSV that
-  contains a coordinate column named exactly 'x' or 'y' (case-insensitive).
-- For all subsequent files, only process those that contain the SAME coordinate
-  column name (case-insensitive). If not found, skip and continue.
-- Output folder is created under the input directory:
-    * 'mapsx' if orientation is X
-    * 'mapsy' if orientation is Y
-    * 'maps'  if orientation cannot be detected
-- From each input CSV filename, extract file number N from the suffix pattern '*N.csv'
-  where N is an integer (e.g., 'x-0001.csv' -> N = 0001 -> stored as 1).
-- Create up to four aggregate CSVs in the output folder:
-    * (x|y|none)-rmaps.csv, (x|y|none)-gmaps.csv, (x|y|none)-bmaps.csv, (x|y|none)-bwmaps.csv
-  Only write files for channels that exist in at least one processed CSV.
-- Header row format (shared across all map CSVs):
-    N,0,1,2,...,n     where n == last coordinate value (from the FIRST processed CSV).
-- Each subsequent data row is:
-    N,<v@0>,<v@1>,...,<v@n>   where v@k comes from that CSV’s channel column at coordinate k.
-  (This is effectively a channel-wise transposition into the map.)
-- After writing the map CSVs, render images (pixels, not plots) to PNG:
-    * x-rgbmap.png, x-rmap.png, x-gmap.png, x-bmap.png, x-bwmap.png
-      (or y-*.png / *.png depending on orientation)
-  RGB map is built if all R,G,B channels are available; single-channel maps built per channel present.
-- Image coordinate logic:
-    * The image width is n+1 (coordinates 0..n, origin at the upper-left pixel).
-    * The image height is the number of rows (files) in the map CSV (top row = first N encountered).
-    * For Y-orientation maps: we keep the same convention—row 0 is the top (smallest index),
-      row (H-1) is the bottom (largest index). (I.e., 0-values at top, n-values at bottom.)
+The selected files must share an exact coordinate grid and one supported
+channel layout. X and Y profiles belong in separate inputs. Unknown or
+headerless files cause an error; --pattern can select a subset of the folder.
+The trailing frame number is unique. The output CSV header is N,0,1,...,n.
+Map images have one row per frame and one column per source coordinate.
 - Optional normalization (--normalize): scale each produced map image channel(s) across its own
   data to [0,255]. If not set, values are clipped to [0,255] without scaling.
   When normalization is enabled:
@@ -64,17 +40,27 @@ Usage examples:
   # Process a specific folder, normalize channels, and output wyrb heatmaps too
   python build_maps.py --input-dir /path/to/csvs --normalize --heatmap wyrb
 
-  # Force orientation to X if auto-detect is ambiguous
+  # Require X orientation
   python build_maps.py --force-orientation x
 """
 
 from __future__ import annotations
+
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--version"]:
+        print("build_maps.py 1.0.0")
+        raise SystemExit(0)
 
 import argparse
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "shared/usb-tools/camera_tests_10"))
+from rgbxy_profile import read_profile
+
 from typing import Dict, Iterable, List, Literal, Optional, Tuple
 
 import numpy as np
@@ -95,7 +81,6 @@ class MapSpec:
     rows: List[Tuple[int, np.ndarray]]  # list of (N, values[0..n])
 
 
-CHANNELS = ("R", "G", "B", "BW")
 
 
 def find_csvs(input_dir: Path, pattern: str = "*.csv") -> List[Path]:
@@ -115,71 +100,6 @@ def extract_number(path: Path) -> Optional[int]:
         return int(m.group(1))
     except ValueError:
         return None
-
-
-def detect_orientation(df: pd.DataFrame) -> Optional[CoordName]:
-    cols_lower = {c.lower(): c for c in df.columns}
-    if "x" in cols_lower and "y" in cols_lower:
-        # If both exist, prefer 'x' for determinism (can be overridden).
-        return "x"
-    if "x" in cols_lower:
-        return "x"
-    if "y" in cols_lower:
-        return "y"
-    return None
-
-
-def get_column(df: pd.DataFrame, name: str) -> Optional[pd.Series]:
-    """Case-insensitive exact column access; returns None if not present."""
-    for c in df.columns:
-        if c.lower() == name.lower():
-            return df[c]
-    return None
-
-
-def reindex_channel_by_coord(coord: pd.Series, values: pd.Series, n: int) -> np.ndarray:
-    """
-    Align values by integer coordinate indices 0..n.
-    - Coordinates are rounded to nearest integer index.
-    - If multiple samples map to the same index, use their mean.
-    - Missing indices are filled via linear interpolation; endpoints via nearest fill.
-    Returns np.ndarray shape (n+1,) dtype=float64.
-    """
-    idx = np.rint(coord.to_numpy(np.float64)).astype(int)
-    vals = values.to_numpy(np.float64)
-
-    # Keep only indices within [0, n]
-    mask = (idx >= 0) & (idx <= n)
-    idx = idx[mask]
-    vals = vals[mask]
-
-    # Aggregate duplicates by mean
-    accum = np.zeros(n + 1, dtype=np.float64)
-    count = np.zeros(n + 1, dtype=np.int64)
-    for i, v in zip(idx, vals):
-        accum[i] += v
-        count[i] += 1
-    with np.errstate(invalid="ignore"):
-        out = np.divide(accum, np.maximum(count, 1), where=count > 0)
-    out[count == 0] = np.nan
-
-    # Interpolate NaNs linearly; pad ends with nearest
-    inds = np.arange(n + 1)
-    valid = ~np.isnan(out)
-    if valid.any():
-        first = inds[valid][0]
-        last = inds[valid][-1]
-        # Pad ends
-        out[:first] = out[first]
-        out[last + 1 :] = out[last]
-        # Interpolate interior NaNs
-        nan_inds = np.where(~valid)[0]
-        if nan_inds.size:
-            out_interp = pd.Series(out).interpolate(method="linear").to_numpy()
-            out = out_interp
-    else:
-        out[:] = 0.0
-    return out
 
 
 def build_custom_wyrb_lut() -> np.ndarray:
@@ -298,7 +218,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Aggregate x/y profile CSVs into map CSVs and PNG images.")
     ap.add_argument("--input-dir", type=Path, default=Path("."), help="Directory containing input CSV files.")
     ap.add_argument("--pattern", type=str, default="*.csv", help="Glob pattern for input CSVs (default: *.csv).")
-    ap.add_argument("--force-orientation", type=str, choices=["x", "y"], help="Force orientation if auto-detect is ambiguous.")
+    ap.add_argument("--force-orientation", type=str, choices=["x", "y"], help="Require the selected orientation.")
     ap.add_argument("--normalize", action="store_true", help="Normalize channels when creating PNGs.")
     ap.add_argument("--heatmap", type=str, choices=["none", "wyrb", "bwr"], default="none", help="Optional heatmap to also produce.")
     args = ap.parse_args(list(argv) if argv is not None else None)
@@ -309,120 +229,34 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         print(f"No CSV files found in: {input_dir} (pattern={args.pattern})", file=sys.stderr)
         return 2
 
-    # Read first CSV that has either 'x' or 'y' column
-    first_df: Optional[pd.DataFrame] = None
-    first_path: Optional[Path] = None
-    first_N: Optional[int] = None
-    for p in files:
-        try:
-            df = pd.read_csv(p)
-        except Exception as e:
-            print(f"Skipping unreadable CSV '{p.name}': {e}", file=sys.stderr)
-            continue
-        orient = detect_orientation(df)
-        if orient is not None:
-            first_df = df
-            first_path = p
-            first_N = extract_number(p)
-            break
-
-    # Determine orientation
-    if args.force_orientation:
-        orientation: Optional[CoordName] = args.force_orientation  # type: ignore[assignment]
-    else:
-        orientation = detect_orientation(first_df) if first_df is not None else None
-
-    # Output directory and base prefix
-    if orientation == "x":
-        out_dir = input_dir / "mapsx"
-        prefix = "x-"
-    elif orientation == "y":
-        out_dir = input_dir / "mapsy"
-        prefix = "y-"
-    else:
-        out_dir = input_dir / "maps"
-        prefix = ""
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    # Prepare map collectors
+    orientation = args.force_orientation
+    coordinates = None
+    channel_layout = None
     maps: Dict[str, MapSpec] = {}
-    header_n: Optional[int] = None
-
-    # If we found an oriented first df, compute header_n from it
-    if first_df is not None and orientation is not None:
-        coord_s = get_column(first_df, orientation)
-        if coord_s is None:
-            print("Internal error: orientation detected but column missing in first file; proceeding without fixed n.", file=sys.stderr)
-        else:
-            try:
-                header_n = int(round(float(pd.to_numeric(coord_s.iloc[-1], errors="coerce"))))
-            except Exception:
-                header_n = None
-
-    # Pass 1: determine header_n if still unknown
-    if header_n is None:
-        # Search for any CSV with any 'x' or 'y' column; take its last value as n
-        for p in files:
-            try:
-                df = pd.read_csv(p)
-            except Exception:
-                continue
-            orient2 = detect_orientation(df)
-            if orient2 is None:
-                continue
-            coord_s = get_column(df, orient2)
-            if coord_s is not None and len(coord_s) > 0:
-                try:
-                    header_n = int(round(float(pd.to_numeric(coord_s.iloc[-1], errors="coerce"))))
-                    orientation = orient2 if orientation is None else orientation
-                    break
-                except Exception:
-                    pass
-
-    if header_n is None:
-        print("Could not determine coordinate range n from any CSV; aborting.", file=sys.stderr)
+    numbers = set()
+    try:
+        for path in files:
+            number = extract_number(path)
+            if number is None or number in numbers:
+                raise ValueError(f"{path}: expected a unique numeric frame suffix")
+            axis, channels, values = read_profile(path, axis=orientation)
+            if coordinates is None:
+                orientation = axis
+                coordinates = values[:, 0]
+                channel_layout = channels
+                maps = {channel: MapSpec(channel, len(coordinates) - 1, []) for channel in channels}
+            if channels != channel_layout or not np.array_equal(values[:, 0], coordinates):
+                raise ValueError(f"{path}: channel layout and coordinates must match the first profile")
+            numbers.add(number)
+            for index, channel in enumerate(channels, start=1):
+                maps[channel].rows.append((number, values[:, index]))
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
         return 3
 
-    # Pass 2: process all CSVs matching the selected orientation (if any)
-    num_rows_added = 0
-    for p in files:
-        N = extract_number(p)
-        if N is None:
-            print(f"Skipping '{p.name}' (no trailing number)", file=sys.stderr)
-            continue
-        try:
-            df = pd.read_csv(p)
-        except Exception as e:
-            print(f"Skipping unreadable CSV '{p.name}': {e}", file=sys.stderr)
-            continue
-
-        # Orientation gating
-        if orientation is not None:
-            if get_column(df, orientation) is None:
-                # Skip files that don't have the required coordinate column
-                continue
-            coord_s = get_column(df, orientation)
-        else:
-            # If no orientation could be detected at all, try x then y per-file
-            coord_s = get_column(df, "x") or get_column(df, "y")
-            if coord_s is None:
-                continue
-
-        # Build per-channel rows
-        for ch in CHANNELS:
-            s = get_column(df, ch)
-            if s is None:
-                continue
-            values = reindex_channel_by_coord(coord_s, s, header_n)
-            if ch not in maps:
-                maps[ch] = MapSpec(channel=ch, header_n=header_n, rows=[])
-            maps[ch].rows.append((N, values))
-        num_rows_added += 1
-
-    if not maps:
-        print("No channel data found in any CSVs; nothing to do.", file=sys.stderr)
-        return 0
+    out_dir = input_dir / f"maps{orientation}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prefix = f"{orientation}-"
 
     # Write map CSVs
     written_csv_paths: Dict[str, Path] = {}
@@ -502,4 +336,3 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

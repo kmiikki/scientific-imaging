@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -21,11 +22,15 @@ m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 class InstallerTests(unittest.TestCase):
     def setUp(self):
         mask=os.umask(0o022);self.addCleanup(os.umask,mask)
-        temp=tempfile.TemporaryDirectory(dir='/tmp');self.addCleanup(temp.cleanup)
+        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         self.root=Path(temp.name);self.source=self.root/'source';self.source.mkdir()
         self.target=self.root/'sci'
         self.a=argparse.Namespace(action='install',target=self.target,plan=False)
         self.version='1'
+        # These camera-free installer fixtures never change the host package manager.
+        provision = patch.object(m.preview_deps, 'ensure', return_value={'install': []})
+        self.provision = provision.start()
+        self.addCleanup(provision.stop)
         self.entries={'demo':dict(path='app/entry.py',rpi=False)}
 
     def build(self,*args):
@@ -41,7 +46,7 @@ class InstallerTests(unittest.TestCase):
     def python_step(self,action):
         self.a.action=action
         with patch.object(m,'build',self.build),patch.object(m,'ROOT',self.source):
-            m.python_component(self.a,'demo',self.entries,'ubuntu',None)
+            return m.python_component(self.a,'demo',self.entries,'ubuntu',None)
 
     def native_fixture(self):
         runtime=self.target/'lib/cam-preview-1';(runtime/'apps').mkdir(parents=True)
@@ -58,8 +63,41 @@ class InstallerTests(unittest.TestCase):
         self.python_step('diagnose')
         marker=self.target/'lib/foreign.txt';marker.write_text('keep')
         self.version='2';self.python_step('update')
+        self.assertEqual([r.name for r in (self.target/'lib').glob('demo-*')], ['demo-2'])
+        self.assertEqual(self.python_step('install'), 'KEEP')
         self.assertIn('demo-2',os.readlink(link));self.python_step('remove')
+        self.assertFalse(list((self.target/'lib').glob('demo-*')))
+        self.assertIsNone(m.owned(self.target, 'demo'))
         self.assertEqual(marker.read_text(),'keep');self.assertFalse(link.is_symlink())
+
+    def test_changed_payload_with_same_app_version(self):
+        self.python_step('install')
+        original_build = self.build
+        def revised_build(*args):
+            profile, work = original_build(*args)
+            helper = work/'payload'/'defaults.txt'
+            helper.write_bytes(b'new application defaults')
+            profile['files'][helper.name] = hashlib.sha256(helper.read_bytes()).hexdigest()
+            return profile, work
+        with patch.object(self, 'build', revised_build):
+            with self.assertRaisesRegex(ValueError, 'use update'):
+                self.python_step('install')
+            self.assertEqual(self.python_step('update'), 'UPDATED')
+            self.assertEqual(self.python_step('update'), 'KEEP')
+        self.assertEqual((self.target/'lib/demo-1/defaults.txt').read_text(), 'new application defaults')
+        self.assertEqual(self.python_step('remove'), 'REMOVED')
+
+    def test_extra_user_file_blocks_update_and_removal(self):
+        self.python_step('install')
+        data = self.target/'lib/demo-1/observations.csv'
+        data.write_text('measurement')
+        self.version = '2'
+        for action in ('update', 'remove'):
+            with self.assertRaisesRegex(ValueError, 'installed file list differs'):
+                self.python_step(action)
+            self.assertEqual(data.read_text(), 'measurement')
+            self.assertTrue((self.target/'bin/demo').is_symlink())
+            self.assertEqual(m.owned(self.target, 'demo')['version'], '1')
 
     def test_modified_payload_refuses_removal(self):
         self.python_step('install');(self.target/'bin/demo').write_text('user change')
@@ -77,10 +115,11 @@ class InstallerTests(unittest.TestCase):
 
     def test_optional_failure_keeps_binary_and_continues(self):
         entry=self.native_fixture();before=entry.read_bytes()
+        self.python_step('install')
         calls=[]
         args=['sci_apps.py','update','--target',str(self.target),'--app','cam-preview','--app','demo']
         entries=dict(self.entries,**{'cam-preview':dict(rpi=True,native=True)})
-        with patch.object(sys,'argv',args),patch.object(m,'ROOT',self.source),patch.object(m,'system',return_value='rpi'),patch.object(m,'catalog',return_value=entries),patch.object(m,'native_build',side_effect=ValueError('compiler failed')),patch.object(m,'python_component',side_effect=lambda *a:calls.append('demo')):
+        with patch.object(sys,'argv',args),patch.object(m,'ROOT',self.source),patch.object(m,'system',return_value='rpi'),patch.object(m,'catalog',return_value=entries),patch.object(m,'native_build',side_effect=ValueError('compiler failed')),patch.object(m,'dependencies',return_value=[]),patch.object(m,'python_component',side_effect=lambda *a:calls.append('demo')):
             self.assertEqual(m.main(),2)
         self.assertEqual(calls,['demo']);self.assertEqual(entry.read_bytes(),before)
         self.assertEqual(m.native_tree(self.target,m.owned(self.target,'cam-preview')),entry.parent.parent)
@@ -92,7 +131,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_complete_and_total_failure_statuses(self):
         args=['sci_apps.py','install','--target',str(self.target),'--app','cam-preview']
-        with patch.object(sys,'argv',args),patch.object(m,'system',return_value='rpi'),patch.object(m,'native_component') as native:
+        with patch.object(sys,'argv',args),patch.object(m,'system',return_value='rpi'),patch.object(m,'dependencies',return_value=[]),patch.object(m,'native_component',return_value='INSTALLED') as native:
             self.assertEqual(m.main(),0)
             native.side_effect=ValueError('no compiler')
             self.assertEqual(m.main(),1)
@@ -117,7 +156,7 @@ class InstallerTests(unittest.TestCase):
             return None
         self.a.action='update'
         for fail_save in (False,True):
-            with self.subTest(fail_save=fail_save),patch.object(m,'native_build',return_value=(self.source,'2')),patch.object(m.subprocess,'run',side_effect=compile_fixture),patch.object(m.tempfile,'TemporaryDirectory',side_effect=temp),patch.object(m,'native_smoke',side_effect=None if fail_save else [None,ValueError('loader failure')]),patch.object(m,'save',side_effect=OSError('registry failure') if fail_save else m.save):
+            with self.subTest(fail_save=fail_save),patch.object(m,'native_build',return_value=(self.source,'2')),patch.object(m,'native_capacity'),patch.object(m.subprocess,'run',side_effect=compile_fixture),patch.object(m.tempfile,'TemporaryDirectory',side_effect=temp),patch.object(m,'native_smoke',return_value={},side_effect=None if fail_save else [{},ValueError('loader failure')]),patch.object(m,'save',side_effect=OSError('registry failure') if fail_save else m.save):
                 with self.assertRaises((ValueError,OSError)):m.native_component(self.a,'rpi')
             self.assertEqual(entry.read_bytes(),previous)
             self.assertEqual((self.target/'bin-rpi/cam-preview').resolve(),entry)
@@ -143,11 +182,237 @@ class InstallerTests(unittest.TestCase):
 
     def test_plan_and_overlap(self):
         self.a.plan=True
-        with patch.object(m,'native_build',return_value=(self.source,'2')):m.native_component(self.a,'rpi')
+        with patch.object(m,'native_build',return_value=(self.source,'2')), patch.object(m,'native_capacity'):
+            m.native_component(self.a,'rpi')
         self.assertFalse(self.target.exists())
         args=['sci_apps.py','install','--target',str(m.ROOT/'unsafe'),'--app','cam-preview','--plan']
         with patch.object(sys,'argv',args),patch.object(m,'system',return_value='rpi'),self.assertRaisesRegex(ValueError,'overlapping'):
             m.main()
+
+
+    def test_missing_link_repair_preserves_payload_and_rejects_foreign_command(self):
+        self.assertEqual(self.python_step('install'),'INSTALLED')
+        profile = m.owned(self.target,'demo')
+        command = self.target/'bin/demo'
+        release = command.resolve()
+        command.unlink()
+        self.assertEqual(m.repair_link(self.target,profile,True),'READY')
+        self.assertFalse(command.exists())
+        self.assertEqual(m.repair_link(self.target,profile,False),'REPAIRED')
+        self.assertEqual(command.resolve(),release)
+        command.unlink()
+        command.write_text('independent command')
+        with self.assertRaisesRegex(ValueError,'missing or foreign'):
+            m.repair_link(self.target,profile,False)
+        self.assertEqual(command.read_text(),'independent command')
+
+    def test_all_managed_diagnosis_update_and_approved_removal(self):
+        self.python_step('install')
+        unmanaged = self.target/'bin/other'
+        unmanaged.write_text('keep')
+        entries = dict(self.entries,other=dict(path='other.py',rpi=False))
+        with (patch.object(m,'ROOT',self.source), patch.object(m,'system',return_value='rpi'),
+              patch.object(m,'catalog',return_value=entries), patch.object(m,'dependencies',return_value=[]),
+              patch.object(m,'build',self.build)):
+            for action, options, expect in [
+                ('diagnose',[],'PASS'),('update',[],'KEEP'),('remove',['--plan'],'READY')
+            ]:
+                args = ['sci_apps.py',action,'--target',str(self.target),'--all',*options]
+                report = io.StringIO()
+                with patch.object(sys,'argv',args), contextlib.redirect_stdout(report):
+                    self.assertEqual(m.main(),0)
+                self.assertIn(expect+' ',report.getvalue())
+                self.assertNotIn('other',report.getvalue())
+                self.assertTrue((self.target/'bin/demo').is_symlink())
+            args = ['sci_apps.py','remove','--target',str(self.target),'--all']
+            with patch.object(sys,'argv',args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                m.main()
+            self.assertTrue((self.target/'bin/demo').is_symlink())
+            with patch.object(sys,'argv',[*args,'--approve-all']), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(m.main(),0)
+            self.assertFalse((self.target/'bin/demo').exists())
+            self.assertEqual(unmanaged.read_text(),'keep')
+
+    def test_update_explicit_unmanaged_does_not_install(self):
+        args = ['sci_apps.py','update','--target',str(self.target),'--app','demo']
+        with (patch.object(sys,'argv',args), patch.object(m,'system',return_value='rpi'),
+              patch.object(m,'catalog',return_value=self.entries),
+              patch.object(m,'python_component') as component, contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(m.main(),1)
+        component.assert_not_called()
+        self.assertFalse(self.target.exists())
+
+    def test_ubuntu_update_reuses_recorded_science_root(self):
+        self.python_step('install')
+        root = self.root/'mamba'
+        environment = root/'envs/science'
+        (environment/'conda-meta').mkdir(parents=True)
+        profile = m.owned(self.target,'demo')
+        profile.update(environment='science',interpreter=str(environment/'bin/python3'))
+        m.save(self.target,profile)
+        args = ['sci_apps.py','update','--all','--target',str(self.target)]
+        with (patch.object(sys,'argv',args), patch.object(m,'system',return_value='ubuntu'),
+              patch.object(m,'catalog',return_value=self.entries), patch.object(m,'dependencies',return_value=[]),
+              patch.object(m,'python_component',return_value='KEEP') as component,
+              patch.object(m,'science_root') as discover, contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(m.main(),0)
+        discover.assert_not_called()
+        self.assertEqual(component.call_args.args[-1],root)
+
+    def test_platform_detection_uses_os_and_board(self):
+        release, model = self.root/'os-release', self.root/'model'
+        release.write_text('ID=ubuntu\nVERSION_CODENAME=noble\n')
+        self.assertEqual(m.system(release,model),'ubuntu')
+        release.write_text('ID=debian\nVERSION_CODENAME="trixie"\n')
+        model.write_bytes(b'Raspberry Pi 5 Model B\x00')
+        self.assertEqual(m.system(release,model),'rpi')
+        model.write_text('Different board')
+        with self.assertRaisesRegex(ValueError,'supported hosts'):
+            m.system(release,model)
+
+    def test_catalog_platform_and_category_selection(self):
+        entries = m.catalog()
+        self.assertTrue(all((m.ROOT / entry['path']).exists() for entry in entries.values()))
+        self.assertEqual(set(entries['cam-preview']['build_packages']),set(m.preview_deps.PACKAGES))
+        expected = {
+            'rpi': {'cam-preview','ct-hysteresis-usb.py','ct-settling-usb.py','ct-sweep-usb.py','vrecorder-usb.py'},
+            'ubuntu': {name for name,e in entries.items() if e['rpi'] or e['platforms']==['windows']}
+        }
+        for platform, excluded in expected.items():
+            a = argparse.Namespace(all=True,action='install',app=[],category=None,no_cam_preview=False)
+            selected, records = m.selection(a,entries,platform)
+            self.assertEqual(set(selected),set(entries)-excluded)
+            self.assertEqual({row['name'] for row in records},excluded)
+        self.assertNotIn('cam-preview',m.selection(a,entries,'rpi')[0])
+        a.with_cam_preview = True
+        self.assertIn('cam-preview',m.selection(a,entries,'rpi')[0])
+        a.no_cam_preview = True
+        self.assertNotIn('cam-preview',m.selection(a,entries,'rpi')[0])
+        a.all, a.category = False, 'analysis'
+        selected,_ = m.selection(a,entries,'rpi')
+        self.assertIn('roi-camera-rpi.py',selected)
+        self.assertIn('imgprof.py',selected)
+        self.assertNotIn('video-retime.py',selected)
+        self.assertEqual(m.runtime(entries['imgprof.py'],'rpi',None),('lab314','/opt/lab314/bin/python3'))
+        self.assertEqual(m.runtime(entries['roi-camera-rpi.py'],'rpi',None),('rpi','/opt/rpi/bin/python3'))
+
+    def test_native_plan_lists_unavailable_packages_without_writing(self):
+        args = ['sci_apps.py','install','--app','cam-preview','--target',str(self.target),'--dry-run','--json']
+        self.provision.return_value = {'requested': ['meson'], 'install': [], 'index_refresh_required': True}
+        with (patch.object(sys,'argv',args), patch.object(m,'system',return_value='rpi'),
+              patch.object(m,'native_capacity'), patch.object(m,'native_compile') as compile_native,
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(m.main(),0)
+        row = json.loads(out.getvalue())['applications'][0]
+        self.assertEqual(row['status'],'READY')
+        self.assertEqual(row['system_packages'],self.provision.return_value)
+        self.provision.assert_called_once_with(plan=True)
+        compile_native.assert_not_called()
+        self.assertFalse(self.target.exists())
+
+    def test_preview_diagnosis_and_removal_never_clean_packages(self):
+        with (patch.object(m,'system',return_value='rpi'), patch.object(m.preview_deps,'cleanup') as clean,
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            for action, options in [('diagnose',['--all']), ('remove',['--app','cam-preview']),
+                                     ('remove',['--all','--approve-all'])]:
+                with patch.object(sys,'argv',['sci_apps.py',action,'--target',str(self.target),*options]):
+                    self.assertEqual(m.main(),0)
+        self.assertIn('OPTIONAL NOT INSTALLED',out.getvalue())
+        self.provision.assert_not_called()
+        clean.assert_not_called()
+
+    def test_cleanup_is_a_separate_pi_only_command(self):
+        args = ['sci_apps.py','remove','--remove-build-deps']
+        with (contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()),
+              patch.object(m.preview_deps,'cleanup',return_value={'remove': [], 'retain': {}}) as clean):
+            for platform, options in [('ubuntu',['--plan']), ('rpi',['--all','--approve-all'])]:
+                with (patch.object(sys,'argv',[*args,*options]), patch.object(m,'system',return_value=platform),
+                      self.assertRaises(SystemExit)):
+                    m.main()
+            clean.assert_not_called()
+            with patch.object(sys,'argv',[*args,'--dry-run']), patch.object(m,'system',return_value='rpi'):
+                self.assertEqual(m.main(),0)
+            clean.assert_called_once_with(plan=True,approved=False)
+
+    def test_machine_readable_plan_and_missing_interpreter(self):
+        args = ['sci_apps.py','install','--target',str(self.target),'--app','roi-info.py','--plan','--json']
+        with (patch.object(sys,'argv',args), patch.object(m,'system',return_value='ubuntu'),
+              patch.object(m,'science_root',return_value=self.root/'missing'),
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(m.main(),1)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report['schema'],1)
+        self.assertEqual(report['selected_count'],1)
+        self.assertEqual(report['applications'][0]['status'],'MISSING DEPENDENCY')
+        self.assertIn('does not contain',report['applications'][0]['dependencies'][0]['detail'])
+        self.assertFalse(self.target.exists())
+
+    def test_probe_distinguishes_missing_module_and_invalid_interpreter(self):
+        checks = m.payload.python_checks('system','/usr/bin/python3',('json','__missing_sci_test__'),self.root)
+        self.assertEqual([check[1] for check in checks],['available','available','missing'])
+        fake = self.root/'bin/python3'
+        fake.parent.mkdir()
+        fake.symlink_to('/usr/bin/python3')
+        checks = m.payload.python_checks('science',str(fake),(),self.root)
+        self.assertEqual(checks[0][1],'incompatible')
+        self.assertIn('runtime prefix',checks[0][2])
+
+    def test_interactive_shows_plan_and_cancels(self):
+        args = ['sci_apps.py','install','--target',str(self.target)]
+        with (patch.object(sys,'argv',args),patch.object(m,'system',return_value='rpi'),
+              patch.object(sys.stdin,'isatty',return_value=True),
+              contextlib.redirect_stdout(io.StringIO()) as screen,
+              patch.object(screen,'isatty',return_value=True),
+              patch('builtins.input',side_effect=['','n']) as answer,
+              patch.object(m,'dependencies',return_value=[]),
+              patch.object(m,'python_component',return_value='READY'),
+              patch.object(m,'native_component',return_value='READY')):
+            self.assertEqual(m.main(),0)
+        self.assertIn('Install standard applications (recommended)',screen.getvalue())
+        self.assertIn('READY',screen.getvalue())
+        self.assertIn('Apply this installation plan',answer.call_args.args[0])
+        self.assertFalse(self.target.exists())
+
+    def test_interactive_can_select_category_and_described_application(self):
+        entries=m.catalog()
+        a = argparse.Namespace(target=self.target,app=[],all=False,category=None)
+        with patch('builtins.input',return_value='3'), contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(m.prompt(a,entries,'rpi'))
+        self.assertEqual(a.category,'calibration')
+        selection = str(list(entries).index('imgprof.py')+1)
+        with (patch('builtins.input',side_effect=['6',selection]),
+              contextlib.redirect_stdout(io.StringIO()) as screen):
+            self.assertTrue(m.prompt(a,entries,'rpi'))
+        self.assertEqual(a.app,['imgprof.py'])
+        self.assertIn('Image profiles',screen.getvalue())
+        self.assertIn('unsupported on this host',screen.getvalue())
+
+    def test_wrapper_requires_scope_when_noninteractive(self):
+        result = subprocess.run(['bash',str(INSTALL/'01-install.sh'),'--target',str(self.target)],
+                                stdin=subprocess.DEVNULL,capture_output=True,text=True)
+        self.assertEqual(result.returncode,2)
+        self.assertIn('argumentless install requires a terminal',result.stderr)
+        self.assertFalse(self.target.exists())
+
+    def test_multiple_managed_apps_share_normal_entry_point(self):
+        entries = dict(self.entries,other=dict(path='other.py',rpi=False))
+        def build(name,*args):
+            profile,source = self.build(name,*args)
+            return dict(profile,name=name),source
+        args = ['sci_apps.py','install','--target',str(self.target),'--all']
+        with (patch.object(m,'ROOT',self.source), patch.object(m,'system',return_value='rpi'),
+              patch.object(m,'catalog',return_value=entries), patch.object(m,'dependencies',return_value=[]),
+              patch.object(m,'build',build), patch.object(sys,'argv',args),
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(m.main(),0)
+            self.assertEqual(m.main(),0)
+        self.assertEqual(out.getvalue().count('INSTALLED '),2)
+        self.assertEqual(out.getvalue().count('KEEP '),2)
+        for name in entries:
+            link=self.target/'bin'/name
+            self.assertEqual(os.readlink(link),'../lib/'+name+'-1/entry.py')
+            result=subprocess.check_output([link],cwd='/',text=True)
+            self.assertEqual(result.strip(),'demo')
 
 
 if __name__=='__main__':unittest.main()

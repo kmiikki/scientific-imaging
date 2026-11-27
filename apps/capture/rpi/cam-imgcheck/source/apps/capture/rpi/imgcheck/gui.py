@@ -9,10 +9,10 @@ from time import perf_counter_ns
 import cv2
 import numpy as np
 from camera_shared.camera_preview import crop_image, rotate_image
-from . import ISP_NAMES
+from . import ISP_NAMES, VERSION
 from .review import analyze, set_isp
 
-TITLE = 'cam-imgcheck 0.1.2'
+TITLE = f'cam-imgcheck {VERSION}'
 KEY_GUIDE = (
     'Space / Enter   Capture still      S   Save reviewed still      P   Capture + save      L   Live      Q / Esc   Quit',
     'R   Rotate 90 CW      U   ROI source      V   ROI zoom      O   Reset ROI/view      B   Full field',
@@ -198,7 +198,7 @@ def control(cap, key):
         if not cap.af_supported:
             raise ValueError('Mechanical focus: camera has no AF controls')
         if key=='f':
-            single_af(cap)
+            cap.set_focus('single')
         elif key=='m':
             cap.set_focus('af-lock')
         elif key=='c':
@@ -211,25 +211,6 @@ def control(cap, key):
             target=min(high,max(low,value+(.1 if key==']' else -.1)))
             cap.set_focus('value',target)
     return cap.status_text()
-
-
-def single_af(cap):
-    if not cap.af_supported or 'AfTrigger' not in cap.controls:
-        raise ValueError('Camera does not support single AF')
-    from libcamera import controls
-    # AF cycle leaves Auto mode active. M performs the verified Manual lock.
-    cap.focus_target = None
-    cap.focus_state.update(mode='auto',method='single',verified=False,af_search_success=False,
-                           requested_lens_position=None,lock_target=None)
-    cap.picam.set_controls({'AfMode':controls.AfModeEnum.Auto})
-    cap._changed()
-    job=cap.picam.autofocus_cycle(wait=False)
-    if not cap.picam.wait(job, timeout=max(30.,4*cap.timeout)):
-        raise RuntimeError('Single AF search unsuccessful')
-    cap.read(record_preview=False)
-    if cap.metadata.get('AfState') != controls.AfStateEnum.Focused:
-        raise RuntimeError('Single AF did not report Focused')
-    cap.focus_state['af_search_success']=True
 
 
 def tune(session, key, shown, isp, value=None):

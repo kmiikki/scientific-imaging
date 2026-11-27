@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the bundled cam-imgcheck v0.1.2 without changing the working directory."""
+"""Run the bundled cam-imgcheck without changing the working directory."""
 from pathlib import Path
 import runpy
 import sys

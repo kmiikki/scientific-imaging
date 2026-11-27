@@ -1,17 +1,13 @@
 # Raspberry Pi OS Trixie C/C++ build requirements
 
-The Scientific Imaging installer checks dependencies; it does not install OS
-packages or Python environments. Installed `rpicam-apps`, `python3-libcamera` and
-`python3-picamera2` runtime packages do not by themselves supply C/C++ headers.
-Use the base installation/package-management workflow to provision the required
-SDKs before selecting a native component.
+The Raspberry Pi installer provisions missing build packages when native cam-preview is selected. APT uses the configured Trixie and Raspberry Pi package sources. The existing Python environments and the normal camera stack are managed separately. See [selection and package cleanup](NATIVE_PREVIEW.md).
 
 ## Native preview requirements
 
 | Package | Source-level requirement |
 |---|---|
-| build-essential | C11/C++20, cc/c++, linker, libc/threads/dl |
-| pkg-config | Meson dependency discovery |
+| g++ | C++20 compiler and distribution toolchain dependencies including GCC, linker and libc development headers |
+| pkgconf | Trixie provider of pkg-config for Meson dependency discovery |
 | meson | included Meson project, version >=0.64 |
 | ninja-build | Meson build backend |
 | libcamera-dev | libcamera C++ API and pkg-config |
@@ -66,10 +62,15 @@ libpng 1.6.48, libdrm 2.4.134, X11 1.8.12, libepoxy 1.5.10 and
 Boost.Program_options 1.83.0.2+b2. These are bounded acceptance versions, not an
 assertion that another machine already has them or an exact universal lockfile.
 
-The optional component checks Meson, Ninja, pkg-config, the C++ compiler and eight
-pkg-config libraries. Meson checks actual compile/link and Boost requirements.
-Missing dependencies or build failure produce component FAIL, a run summary and
-the latest failure JSON; other selected applications continue. Build temporaries
+The preview checks the minimum Meson version, Ninja, pkg-config, the C++
+compiler, eight pkg-config libraries and Boost.Program_options. Meson also
+requires a working C compiler. The resulting binary uses the target's
+libcamera and libcamera-base ABI. The EGL plugin uses X11
+and epoxy, and DRM needs access to the appropriate DRM device. To inspect the
+resolved libraries for the installed binary, use
+`ldd "$TARGET/bin-rpi/cam-preview"`. The installer also checks the plugins. Meson checks
+actual compile and link compatibility. Missing prerequisites and build failures
+are reported separately in the summary and the latest failure JSON; other selected applications continue. Build temporaries
 use checked-capacity RAM storage rather than leaving caches on the microSD.
 
 Libcamera 0.8 fixes in `core/buffer_sync.hpp`, `core/options.cpp` and
@@ -77,3 +78,20 @@ Libcamera 0.8 fixes in `core/buffer_sync.hpp`, `core/options.cpp` and
 `transformFromRotation`'s optional return value. The existing Meson structure and
 `-Wno-error=deprecated-declarations` option remain. A real IMX477 preview passed;
 other libcamera versions require separate qualification.
+
+## Consolidated Raspberry Pi base provisioning
+
+| Scope | Providers |
+|---|---|
+| General analysis in `/opt/lab314` | NumPy, OpenCV, pandas, Matplotlib, SciPy and Pillow. For graphical ROI editing check OpenCV HighGUI and the active display. Tk supplies optional display geometry. |
+| CSI in `/opt/rpi` | Picamera2 and libcamera bindings from the matching OS camera stack, NumPy, OpenCV, Pillow, SciPy and Matplotlib where used by calibration, Tk where used by AWB tools, and PyAV for the Pi Full and LE recorders. |
+| Shell commands | `ffmpeg`, `ffprobe` and `mkvmerge` for video workflows. `v4l2-ctl` and `udevadm` cover USB/V4L2 discovery and controls. On Trixie these come from `ffmpeg`, `mkvtoolnix`, `v4l-utils` and `udev`. |
+| Native Pi preview | Meson >= 0.64.0, Ninja, pkg-config, C++ toolchain, the listed camera/image/DRM/X11/EGL development packages and Boost.Program_options. The build uses two jobs, at least 512 MiB free in `/dev/shm` and at least 2 GiB available RAM. |
+| Hardware and media qualification | CSI or USB camera and device access for the selected account, a graphical session where required, FFmpeg codecs/muxers appropriate for each workflow, and ext4 for persistent Pi Full recording. |
+
+The target-specific plan gives the precise set of available, missing and
+incompatible checks by application. It also marks optional features and lists
+hardware requirements. Import errors can reveal a mismatched Python module ABI;
+an available import or command does not establish camera operation or support
+for all codec features. The Meson build remains the final toolchain/API check.
+[Application catalog](SCIENTIFIC_IMAGING_APP_CATALOG.md)

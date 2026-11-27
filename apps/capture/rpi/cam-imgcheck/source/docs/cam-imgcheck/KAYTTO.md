@@ -1,4 +1,4 @@
-# cam-imgcheck.py 0.1.2
+# cam-imgcheck.py 0.1.3
 
 Commands in this guide run from the bundled `source/` directory. For the repository
 launcher, see the [repository usage guide](../../../../../../../docs/cam-imgcheck/README.md).
@@ -81,6 +81,11 @@ f-number, separately from any camera `Aperture` readback. IMX708 F/C/M and [ / ]
 control one-shot AF, continuous AF, AF lock and lens position (0.1 D steps).
 Requested/reported AF windows remain distinct in metadata. ROI Laplacian variance
 helps assess focus.
+
+A single AF cycle records the current scan’s Scanning and Focused sensor
+timestamps and the lens position from that Focused frame. AF lock also
+requests that position in Manual mode and verifies its readback. Check the
+saved still’s sharpness on the selected target for optical acceptance.
 
 I cycles reported numeric ISP controls; comma/period decrease/increase. For example,
 `--isp-select Contrast --isp Contrast=1.1` selects/sets a supported control.

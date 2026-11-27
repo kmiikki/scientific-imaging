@@ -638,6 +638,8 @@ int main(int argc, char *argv[])
 
 			return event_loop(app);
 		}
+		if (options->Get().version && !options->Get().help)
+			std::printf("cam-preview version: 0.2.3\n");
 	}
 	catch (std::exception const &e)
 	{

@@ -61,6 +61,7 @@ class Tests(unittest.TestCase):
         self.stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
         enums=SimpleNamespace(Manual=0,Auto=1,Continuous=2)
         controls=SimpleNamespace(AfModeEnum=enums,AfStateEnum=old.LC.controls.AfStateEnum,
+                                 AfTriggerEnum=old.LC.controls.AfTriggerEnum,
                                  AfMeteringEnum=SimpleNamespace(Auto=0,Windows=1))
         self.stack.enter_context(patch.dict(sys.modules,libcamera=SimpleNamespace(controls=controls)))
         self.stack.enter_context(patch.object(old,'FakeRequest',PatternRequest))
@@ -527,7 +528,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
             self.assertEqual(pair['sensor_timestamp_ns'],row['reference_sensor_ns'])
             self.assertLess(row['reference_sensor_ns'],row['still_sensor_ns'])
             meta=json.loads((case/row['metadata']).read_text())
-            self.assertEqual(meta['version'],'0.1.2')
+            self.assertEqual(meta['version'],'0.1.3')
             gap = row['still_sensor_ns'] - row['reference_sensor_ns']
             self.assertEqual(row['sensor_delta_ns'], gap)
             self.assertEqual(meta['camera']['wysiwyg']['sensor_delta_ns'], gap)
@@ -890,6 +891,104 @@ runpy.run_path(sys.argv[0],run_name='__main__')
         self.session(hq)
         with self.assertRaises(RuntimeError):
             self.session(lambda _:None,'--af-lock')
+
+    def test_single_and_lock_wait_for_current_scan_and_use_its_lens(self):
+        # Old Continuous frames are still in flight when the operator selects single AF.
+        # Even a Focused frame returned after Start does not identify the new scan.
+        enums = old.LC.controls
+        for cli, gui, lock in [('--af-mode', None, False), ('--af-lock', None, True),
+                               (None, 'f', False), (None, 'm', True)]:
+            with self.subTest(cli=cli, gui=gui):
+                camera = old.FakeCamera(af=True)
+                camera.af_prepare = [
+                    {'AfMode': 2, 'AfState': 1, 'LensPosition': 8.},
+                    {'AfMode': 2, 'AfState': 2, 'LensPosition': 8.},
+                    {'AfMode': 2, 'AfState': 0}, {'AfState': 0},
+                    {'AfState': 0}, {'AfState': 0}]
+                camera.af_scan = [
+                    {'SensorTimestamp': 1, 'AfState': 1},
+                    {'SensorTimestamp': 2, 'AfState': 2, 'LensPosition': 9.},
+                    {'AfState': 0}, {'AfState': 2, 'LensPosition': 8.},
+                    {'AfState': 1, 'LensPosition': 2.}, {'AfState': 1, 'LensPosition': 3.},
+                    {'AfState': 2, 'LensPosition': 3.5}]
+
+                def confirm(session):
+                    if gui:
+                        control(session.cap, gui)
+                    self.assertTrue(session.cap.focus_state['af_search_success'])
+                    self.assertEqual(session.cap.focus_state['method'], 'af-lock' if lock else 'single')
+                    if lock:
+                        self.assertTrue(session.cap.focus_state['verified'])
+                        self.assertEqual(session.cap.focus_target, 3.5)
+                        self.assertEqual(camera.controls['LensPosition'], 3.5)
+                        self.assertEqual(camera.controls['AfMode'], enums.AfModeEnum.Manual)
+                    else:
+                        self.assertEqual(camera.controls['AfMode'], enums.AfModeEnum.Auto)
+                        self.assertFalse(any('LensPosition' in write for write in camera.history))
+                    transitions = camera.af_transitions
+                    self.assertEqual([r[0] for r in transitions],
+                                     [enums.AfTriggerEnum.Cancel,enums.AfTriggerEnum.Start])
+                    cancelled, started = [r[1] for r in transitions]
+                    self.assertGreaterEqual(started - cancelled, 6)
+                    idle = [r.metadata for r in camera.requests[started-3:started]]
+                    self.assertTrue(all(r['AfMode'] == 1 and r['AfState'] == 0 for r in idle))
+                    seen = [r.metadata for r in camera.requests[started:]]
+                    search = session.cap.focus_state['search']
+                    self.assertGreater(search['focused_ns'], search['scan_started_ns'])
+                    focused = next(r for r in seen if r['SensorTimestamp'] == search['focused_ns'])
+                    self.assertEqual((focused['AfState'], focused['LensPosition']), (2,3.5))
+                    self.assertEqual(search['lens_position'], 3.5)
+
+                args = ['--af-mode','auto'] if cli=='--af-mode' else ([cli] if cli else [])
+                self.session(confirm,*args,af=True,fake=camera)
+                self.assertTrue(all(r.released for r in camera.requests))
+
+    def test_repeated_gui_lock_requires_a_new_search(self):
+        camera = old.FakeCamera(af=True)
+        # The IMX708 metadata seen on tr2 has AfState and LensPosition, without AfMode.
+        camera.af_reports_mode = False
+        def check(session):
+            for target in (0., 4.25):
+                camera.af_scan = [{'AfState': 1}, {'AfState': 2, 'LensPosition': target}]
+                control(session.cap, 'm')
+                self.assertTrue(session.cap.focus_state['verified'])
+                self.assertEqual(session.cap.focus_target, target)
+            self.assertEqual([r[0] for r in camera.af_transitions],[1,0,1,0])
+        self.session(check, af=True, fake=camera)
+        self.assertTrue(all(r.released for r in camera.requests))
+
+    def test_invalid_or_unsuccessful_search_never_locks_or_publishes(self):
+        outcomes = {
+            'failed': [{'AfState': 1}, {'AfState': 3}],
+            'cancelled': [{'AfState': 1}, {'AfState': 0}],
+            'no scan': [{'AfState': 2, 'LensPosition': 8.}, TimeoutError('test deadline')],
+            'stale cycle': [{'AfState': 1, 'SensorTimestamp': 1},
+                            {'AfState': 2, 'LensPosition': 8., 'SensorTimestamp': 2},
+                            TimeoutError('test deadline')],
+            'missing timestamp': [{'AfState': 1, 'SensorTimestamp': None},
+                                  {'AfState': 2, 'LensPosition': 8.}, TimeoutError('test deadline')],
+            'missing exposure': [{'AfState': 1, 'ExposureTime': None},
+                                 {'AfState': 2, 'LensPosition': 8.}, TimeoutError('test deadline')],
+            'wrong mode': [{'AfMode': 2, 'AfState': 1}, {'AfMode': 2, 'AfState': 2},
+                           TimeoutError('test deadline')],
+            'missing state': [{'AfState': 1}, {}, TimeoutError('test deadline')],
+            'missing lens': [{'AfState': 1}, {'AfState': 2, 'LensPosition': None}],
+            'non-finite lens': [{'AfState': 1}, {'AfState': 2, 'LensPosition': float('nan')}],
+            'outside limits': [{'AfState': 1}, {'AfState': 2, 'LensPosition': 16.}],
+            'unfinished': [{'AfState': 1}, TimeoutError('test deadline')],
+        }
+        for label, frames in outcomes.items():
+            for option in (['--af-mode','auto'], ['--af-lock']):
+                with self.subTest(outcome=label, option=option):
+                    camera = old.FakeCamera(af=True)
+                    camera.af_scan = frames
+                    with self.assertRaises((RuntimeError, ValueError, TimeoutError)):
+                        self.session(lambda _: self.fail('invalid search allowed GUI startup'),
+                                     '--once', *option, af=True, fake=camera)
+                    self.assertTrue(camera.closed)
+                    self.assertTrue(all(r.released for r in camera.requests))
+                    self.assertFalse(any('LensPosition' in write for write in camera.history))
+                    self.assertFalse(any((self.cwd/'output').rglob('*.png')))
 
     def test_failed_capture_preserves_pixels_and_release(self):
         def check(s):

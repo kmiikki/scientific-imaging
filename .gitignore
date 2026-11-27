@@ -45,3 +45,25 @@ venv/
 /roi.json
 /roi-camera-metadata.json
 /roi-camera-error-*.json
+
+# Additional local recorder build output
+/apps/capture/usb/vrecorder/native/storage_native
+
+# Local environment and private key files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Historical imports and standalone packages kept outside the active release
+/tests/superres_pytest_pack_v2.zip
+
+# Raw workstation benchmark output with machine-specific paths
+/docs/testing/ring-buffer-prototype/niobium-20261114.json
+
+# Local shared overrides. This historical ROI reader is a regression fixture.
+/shared/usb-tools/camera_tests_10/local.bin/*
+!/shared/usb-tools/camera_tests_10/local.bin/roi_common.py

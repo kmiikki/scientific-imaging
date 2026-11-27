@@ -7,7 +7,7 @@ import unittest
 import sys
 
 HERE = Path(__file__).resolve().parent
-SPEC = importlib.util.spec_from_file_location("roi_select", HERE / "roi-select.py")
+SPEC = importlib.util.spec_from_file_location("roi_select", HERE.parent / "apps" / "roi" / "editor" / "roi-select.py")
 assert SPEC is not None and SPEC.loader is not None
 roi_select = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = roi_select

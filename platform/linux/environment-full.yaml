@@ -1,0 +1,14 @@
+
+name: superres-test-full
+channels:
+  - conda-forge
+channel_priority: strict
+dependencies:
+  - python=3.11
+  - numpy>=2.0
+  - pytest>=7.0
+  - opencv
+  - pyfftw
+  - pip
+  - pip:
+      - pytest-benchmark

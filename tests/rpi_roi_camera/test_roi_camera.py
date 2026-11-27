@@ -452,11 +452,10 @@ class OutputTests(OfflineTests):
     def contents(self):
         return {name: (self.out / name).read_bytes() for name in m.OUTPUT_NAMES}
 
-    def test_trio_and_three_json_consumers(self):
+    def test_trio_and_two_json_consumers(self):
         self.save()
         modules = [m.roi_common,
-                   load("usb_roi_reader", ROOT / "apps/capture/usb/camera_shared/roi_common.py"),
-                   load("legacy_roi_reader", m.SHARED_DIR / "local.bin/roi_common.py")]
+                   load("usb_roi_reader", ROOT / "apps/capture/usb/camera_shared/roi_common.py")]
         for module in modules:
             data = module.load_roi(self.out / "roi.json")
             self.assertEqual(data["schema_version"], "1.0")

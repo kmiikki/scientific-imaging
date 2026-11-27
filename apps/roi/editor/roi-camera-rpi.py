@@ -7,6 +7,13 @@ independently of PYTHONPATH.
 """
 from __future__ import annotations
 
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--version"]:
+        print("roi-camera-rpi.py 1.0.0")
+        raise SystemExit(0)
+
 import argparse
 from contextlib import contextmanager
 from copy import deepcopy

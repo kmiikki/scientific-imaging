@@ -5,7 +5,7 @@ from copy import deepcopy
 import hashlib
 import math
 from numbers import Integral, Real
-from . import ISP_NAMES
+from . import ISP_NAMES, VERSION
 from pathlib import Path
 from time import perf_counter_ns
 
@@ -246,7 +246,7 @@ class Session:
                 published_ref=True
                 ref_digest=hashlib.sha256(ref_bytes).hexdigest()
             timing = dict(shot.timing, encode_ns=encoded-start, image_write_ns=written-encoded)
-            metadata = dict(program='cam-imgcheck.py', version='0.1.2', image=image.name,
+            metadata = dict(program='cam-imgcheck.py', version=VERSION, image=image.name,
                             reference_png=ref_file.name if ref_file else None, reference_sha256=ref_digest,
                             image_format=args.format, jpeg_quality=args.quality if args.format=='jpg' else None,
                             image_sha256=hashlib.sha256(payload).hexdigest(),

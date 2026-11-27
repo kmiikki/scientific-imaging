@@ -13,15 +13,22 @@ Assisted
     Guided mode for selecting common tool options. The individual ROI tools
     remain authoritative for final command-line validation.
 
-Planned camera tools will use ``--`` to separate their own arguments from
-arguments forwarded to roi-select.py.
 """
 
 from __future__ import annotations
 
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--version"]:
+        print("roiapps.py 1.0.0")
+        raise SystemExit(0)
+
 import argparse
+import json
 import shlex
 import shutil
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -38,14 +45,6 @@ MENU = [
                 "program": "roi-select.py",
             },
             {
-                "description": "Threshold-assisted ROI selection",
-                "program": "roi-aselect.py",
-            },
-            {
-                "description": "Manual ROI definition",
-                "program": "roi-manual.py",
-            },
-            {
                 "description": "ROI from crop margins",
                 "program": "roi-margins.py",
             },
@@ -59,16 +58,14 @@ MENU = [
         "title": "Camera ROI creation",
         "tools": [
             {
-                "description": "OpenCV camera ROI selection",
-                "program": "roi-camera.py",
+                "description": "USB camera ROI selection",
+                "program": "roi-camera-usb.py",
                 "roi_passthrough": True,
-                "status": "planned",
             },
             {
                 "description": "Raspberry Pi camera ROI selection",
-                "program": "roi-rpicam.py",
+                "program": "roi-camera-rpi.py",
                 "roi_passthrough": True,
-                "status": "planned",
             },
         ],
     },
@@ -210,14 +207,15 @@ def strip_outer_quotes(value: str) -> str:
 
 
 def flatten_menu() -> list[dict]:
-    return [tool for category in MENU for tool in category["tools"]]
+    return [tool for category in MENU for tool in category["tools"]
+            if resolve_executable(tool["program"])]
 
 
 def print_menu(mode: str) -> list[dict]:
     tools = flatten_menu()
     number_width = max(2, len(str(len(tools))))
-    description_width = max(len(tool["description"]) for tool in tools)
-    program_width = max(len(tool["program"]) for tool in tools)
+    description_width = max((len(tool["description"]) for tool in tools), default=0)
+    program_width = max((len(tool["program"]) for tool in tools), default=0)
 
     print("")
     print(TITLE)
@@ -232,9 +230,12 @@ def print_menu(mode: str) -> list[dict]:
 
     number = 1
     for category in MENU:
+        available = [tool for tool in category["tools"] if tool in tools]
+        if not available:
+            continue
         print("")
         print(category["title"])
-        for tool in category["tools"]:
+        for tool in available:
             status = tool.get("status")
             status_text = f"  [{status}]" if status else ""
             print(
@@ -317,12 +318,8 @@ def build_default_command(tool: dict) -> list[str]:
     """Build the fast WD-based command for one tool."""
     program = tool["program"]
 
-    if program in {"roi-select.py", "roi-aselect.py"}:
+    if program == "roi-select.py":
         return default_image_command(program)
-
-    if program == "roi-manual.py":
-        # The tool itself interactively asks for image dimensions and ROI.
-        return [program, "-f"]
 
     if program == "roi-margins.py":
         # A margin is the actual operation here, so this is the one required
@@ -342,6 +339,9 @@ def build_default_command(tool: dict) -> list[str]:
 
     if program == "roi-crop.py":
         return [program, "--auto", "-f"]
+
+    if program in {"roi-camera-rpi.py", "roi-camera-usb.py"}:
+        return [program]
 
     if program == "roi-ini2json.py":
         return [program, "-f"]
@@ -371,86 +371,6 @@ def assisted_roi_select(tool: dict) -> list[str]:
         command.append("-c")
     if form.yes_no("Save selected image"):
         command.append("-S")
-    if form.yes_no("Overwrite"):
-        command.append("-f")
-
-    command.extend(form.arguments("Additional arguments"))
-    return command
-
-
-def assisted_roi_aselect(tool: dict) -> list[str]:
-    form = PromptForm(
-        [
-            "Image",
-            "Threshold",
-            "Marker size",
-            "Direction",
-            "Dimensions",
-            "Overwrite",
-            "Additional arguments",
-        ]
-    )
-    command = [tool["program"], form.required_text("Image")]
-
-    threshold = form.optional_text("Threshold", hint="[5]")
-    if threshold not in {None, "5", "5.0"}:
-        command.extend(["-t", threshold])
-
-    marker_size = form.optional_text("Marker size", hint="[20]")
-    if marker_size not in {None, "20"}:
-        command.extend(["-m", marker_size])
-
-    direction = form.choice(
-        "Direction",
-        {
-            "both": ("b",),
-            "under": ("u",),
-            "over": ("o",),
-        },
-        default="both",
-    )
-    if direction == "under":
-        command.append("--under")
-    elif direction == "over":
-        command.append("--over")
-
-    add_dimension_policy(command, form)
-
-    if form.yes_no("Overwrite"):
-        command.append("-f")
-
-    command.extend(form.arguments("Additional arguments"))
-    return command
-
-
-def assisted_roi_manual(tool: dict) -> list[str]:
-    form = PromptForm(
-        [
-            "Source",
-            "Image",
-            "Image dimensions",
-            "Dimensions",
-            "Overwrite",
-            "Additional arguments",
-        ]
-    )
-    command = [tool["program"]]
-
-    source = form.choice(
-        "Source",
-        {
-            "image": ("i",),
-            "dimensions": ("d",),
-        },
-        default="image",
-    )
-    if source == "image":
-        command.append(form.required_text("Image"))
-    else:
-        command.extend(["-d", form.required_text("Image dimensions")])
-
-    add_dimension_policy(command, form)
-
     if form.yes_no("Overwrite"):
         command.append("-f")
 
@@ -675,31 +595,18 @@ def assisted_roi_ini2json(tool: dict) -> list[str]:
 
 
 def assisted_camera(tool: dict) -> list[str]:
-    """Future-ready builder for roi-camera.py and roi-rpicam.py."""
-    form = PromptForm(["Camera arguments", "ROI-select arguments"])
-    command = [tool["program"]]
-
-    command.extend(form.arguments("Camera arguments"))
-    roi_args = form.arguments("ROI-select arguments")
-
-    if roi_args:
-        command.append("--")
-        command.extend(roi_args)
-
-    return command
+    return [tool["program"], *PromptForm(["Arguments"]).arguments("Arguments")]
 
 
 ASSISTED_BUILDERS = {
     "roi-select.py": assisted_roi_select,
-    "roi-aselect.py": assisted_roi_aselect,
-    "roi-manual.py": assisted_roi_manual,
     "roi-margins.py": assisted_roi_margins,
     "roi-autocrop.py": assisted_roi_autocrop,
     "roi-info.py": assisted_roi_info,
     "roi-crop.py": assisted_roi_crop,
     "roi-ini2json.py": assisted_roi_ini2json,
-    "roi-camera.py": assisted_camera,
-    "roi-rpicam.py": assisted_camera,
+    "roi-camera-usb.py": assisted_camera,
+    "roi-camera-rpi.py": assisted_camera,
 }
 
 
@@ -708,32 +615,31 @@ ASSISTED_BUILDERS = {
 # ---------------------------------------------------------------------------
 
 def resolve_executable(program: str) -> str | None:
-    """Find a program on PATH or beside this launcher/current directory."""
-    found = shutil.which(program)
-    if found:
-        return found
-
-    for candidate in (
-        Path.cwd() / program,
-        Path(__file__).resolve().parent / program,
-    ):
-        if candidate.is_file():
-            return str(candidate)
-
-    return None
-
-
-def show_planned_tool(tool: dict, mode: str) -> None:
-    print_tool_header(tool, mode)
-    print("Status:      planned")
-    if tool.get("roi_passthrough"):
-        print("")
-        print("Command model:")
-        print(f"  {tool['program']} [camera arguments] -- [roi-select.py arguments]")
-        print("")
-        print("After capturing roi-fov.jpg:")
-        print("  roi-select.py roi-fov.jpg [forwarded arguments]")
-    print("")
+    """Find commands in the same managed installation."""
+    invocation = Path(sys.argv[0]).absolute()
+    source = Path(__file__).resolve()
+    for parent in source.parents:
+        receipt = parent / ".spi-manifest.json"
+        if receipt.is_file():
+            commands = json.loads(receipt.read_text(encoding="utf-8"))["commands"]
+            if program not in commands:
+                return None
+            path = parent / commands[program]
+            return str(path) if path.is_file() else None
+        if parent.name == "lib" and (parent / ".sci-apps-v1").is_dir():
+            for directory in ("bin", "bin-rpi"):
+                path = parent.parent / directory / program
+                if path.is_file() and os.access(path, os.X_OK):
+                    return str(path)
+            return None
+    if program == "roi-camera-rpi.py":
+        model = Path("/proc/device-tree/model")
+        if not model.is_file() or b"Raspberry Pi" not in model.read_bytes():
+            return None
+    for path in (invocation.parent / program, source.parent / program):
+        if path.is_file():
+            return str(path)
+    return shutil.which(program)
 
 
 def launch(command: list[str], *, confirm: bool) -> None:
@@ -760,7 +666,7 @@ def launch(command: list[str], *, confirm: bool) -> None:
     # This is required on Windows, where a .py file is not a native Win32
     # executable. Using sys.executable also ensures that the child tool runs
     # in the same Python environment as roiapps.py.
-    if Path(executable).suffix.lower() == ".py":
+    if os.name == "nt" or not os.access(executable, os.X_OK):
         run_command = [sys.executable, executable, *command[1:]]
     else:
         run_command = [executable, *command[1:]]
@@ -805,10 +711,6 @@ def main() -> int:
             continue
 
         tool = tools[selection - 1]
-
-        if tool.get("status") == "planned":
-            show_planned_tool(tool, mode)
-            continue
 
         print_tool_header(tool, mode)
 

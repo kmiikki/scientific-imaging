@@ -5,6 +5,13 @@ Four clicked points are the outermost intersections of a rectangular grid.
 Reference ROI is saved separately. Lens correction intentionally out of scope.
 """
 from __future__ import annotations
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--version"]:
+        print("ptransform_extended.py 1.0.0")
+        raise SystemExit(0)
+
 import argparse
 from pathlib import Path
 import cv2

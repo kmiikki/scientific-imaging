@@ -5,45 +5,52 @@ image analysis, perspective geometry and video workflows.
 
 ## Applications and platforms
 
+The final test catalog contains 79 commands. Raspberry Pi OS selects 74 plus the optional native preview. Ubuntu selects 65 and Windows selects 61. [Versions and changes](docs/installation/APPLICATION_VERSIONS.md) · [Pre-release verification and scientific contracts](docs/testing/PRE_RELEASE.md)
+
 - [USB camera suite](apps/capture/usb/README.md): still capture, timelapse,
   VRECORDER Full and Light Edition, playback and shared camera/scheduling tools.
 - Raspberry Pi CSI applications in `apps/capture/rpi/`: still capture, preview,
   timelapse and VRECORDER Full/LE using Picamera2 and libcamera.
 - [Cam-imgcheck](docs/cam-imgcheck/README.md): camera exposure and still-image
   brightness checks. Its application-specific source tree remains bundled under
-  `apps/capture/rpi/cam-imgcheck/`; hardware WYSIWYG acceptance remains pending.
+  `apps/capture/rpi/cam-imgcheck/`; the [platform matrix](docs/installation/PLATFORM_MATRIX.md) records the IMX708 focus and display/still comparisons.
 - Calibration, image/video analysis, ROI editing/extraction and perspective tools
   under `apps/calibration/`, `apps/analysis/`, `apps/roi/` and `apps/geometry/`.
 - Media utilities under `apps/media/`. Empty layout placeholders do not imply
   additional implemented applications.
 
-The [application catalogue](docs/installation/SCIENTIFIC_IMAGING_APP_CATALOG.md)
-identifies the 46 Python installation commands and optional native preview.
-Ubuntu and Raspberry Pi OS Trixie have application installation support.
-Windows LE uses the USB source tree and DirectShow/Win32 paths; the Linux
-installer is not a Windows installer. Catalog membership does not establish
-hardware acceptance for every camera, mode or application.
+Raspberry Pi OS Trixie ARM64 and Ubuntu use the shell installer. Windows x64 uses the PowerShell installer with the existing Scientific Python environment. The platform matrix distinguishes installer selection from measured hardware behavior. [Platform matrix](docs/installation/PLATFORM_MATRIX.md) · [Windows installation](docs/installation/WINDOWS_INSTALLATION.md) · [Physical pilot](docs/testing/MULTIPLATFORM_PILOT.md)
 
 ## Installation and requirements
 
-Use the [application installation guide](docs/installation/SCIENTIFIC_IMAGING_APPS.md)
-from a checkout or extracted source package:
+Start from a reviewed local checkout or extracted source release. On Raspberry Pi
+OS Trixie, open the installer and accept the default to select the standard applications.
+On Ubuntu, supply the verified existing Scientific Python root as
+`--science-root /absolute/science-root` when running under sudo.
 
 ```sh
 cd scientific-imaging/scripts/install
-/usr/bin/python3 -IB sci_apps.py list
+sudo bash 01-install.sh
 ```
 
-Select applications with repeated `--app` arguments and inspect `--plan` first.
-The existing lifecycle installs, diagnoses, updates and removes owned files under
-`/opt/sci`. It does not install OS packages or Python environments. Ubuntu uses
-an existing Scientific Python `science` environment; Raspberry Pi uses
-`/opt/lab314` for general applications and `/opt/rpi` for CSI applications.
+For unattended setup, use the same reviewed source and run the plan first.
+
+```sh
+bash 01-install.sh --all --plan
+sudo bash 01-install.sh --all
+bash 02-diagnose.sh --all
+```
+
+The Pi uses `/opt/lab314` for general applications and `/opt/rpi` for CSI
+applications. Ubuntu uses an existing Scientific Python `science` environment.
+The application installer checks prerequisites and manages files under
+`/opt/sci`. Provision the existing Python environments separately. Selecting native Pi preview also provisions its missing OS build packages.
+[Installation, repair and lifecycle guide](docs/installation/SCIENTIFIC_IMAGING_APPS.md)
 
 USB Full builds its two native helpers against the selected Ubuntu Science SDK.
-Optional C++ `cam-preview` uses the included Meson/Ninja project; its bounded
-Pi 5/libcamera 0.8/IMX477 acceptance does not qualify other camera stacks.
-See [native build requirements](docs/installation/TRIXIE_BUILD_DEPENDENCIES.md),
+On Pi, select `--all --with-cam-preview` or `--app cam-preview` to build the optional native preview on the device. The standard selection includes the Python CSI preview.
+See the [native preview installation and usage guide](docs/installation/NATIVE_PREVIEW.md),
+[native build requirements](docs/installation/TRIXIE_BUILD_DEPENDENCIES.md),
 [external tools](docs/dependency-audit/EXTERNAL_TOOLS.md) and the
 [Full recorder ext4 requirement](docs/architecture/VRECORDER_STORAGE_FILESYSTEM_RPI_LINUX.md).
 
@@ -72,9 +79,15 @@ Individual RPi tests are under `tests/`; they distinguish synthetic cases from
 platform dependencies. Automated tests do not replace physical camera, GUI,
 long-duration or power-loss acceptance. The experimental storage backend has
 additional exact FFmpeg ABI and Linux/ext4 requirements; it remains opt-in.
-The image-analysis `sres`/`superres` float-normalization path currently uses
-`ndarray.ptp()`, which is unavailable in NumPy 2; use compatible input/dependency
-conditions until that separately scoped compatibility issue is corrected.
+The `sres` and `superres` float normalization is tested with NumPy 2.
+
+## Citing a version
+
+Record the exact Git commit (`git rev-parse HEAD`) or the versioned source archive
+and its SHA-256. For installed applications also record the payload identifiers
+printed by diagnostics, and the application version where the command exposes
+one. Record local modifications separately. This lets readers identify the
+source, interpreter choice and installed payload used in an experiment.
 
 ## License and attribution
 

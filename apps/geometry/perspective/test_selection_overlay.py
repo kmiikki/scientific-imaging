@@ -1,6 +1,5 @@
 """Regression coverage for full-resolution source selection overlays."""
 import contextlib
-import importlib.util
 import io
 import json
 from pathlib import Path
@@ -8,7 +7,6 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-import zipfile
 
 import cv2
 import numpy as np
@@ -32,14 +30,13 @@ class SelectionOverlayTests(unittest.TestCase):
         np.testing.assert_array_equal(overlay[75,110],source[75,110])
 
     def test_cli_and_gui_selection_preserve_previous_outputs(self):
-        # Compare all existing outputs to the unmodified v4 program.
-        archive=Path(__file__).parent/'tests'/'fixtures'/'perspective_v4_calibration_ui.zip'
+        # The v4 calibration and matrices were frozen from the original CLI output.
+        fixture = Path(__file__).parent / "tests/fixtures/perspective_v4_outputs.json"
+        reference = json.loads(fixture.read_text())
+        expected = reference["calibration"]
+        geometry = expected["transformation"]
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
-            with zipfile.ZipFile(archive) as z:
-                (root/'baseline.py').write_bytes(z.read('ptransform_extended.py'))
-            spec=importlib.util.spec_from_file_location('baseline',root/'baseline.py')
-            baseline=importlib.util.module_from_spec(spec);spec.loader.exec_module(baseline)
             image=np.random.default_rng(10).integers(0,256,(160,240,3),dtype=np.uint8)
             source=root/'grid.png';cv2.imwrite(str(source),image)
             original_bytes=source.read_bytes()
@@ -47,26 +44,35 @@ class SelectionOverlayTests(unittest.TestCase):
             options=['--no-detection','--non-interactive','--grid-cells-x','8',
                      '--grid-cells-y','5','--output-width-px','320']
             corners=['--corners',*(str(v) for v in points.ravel())]
-            def run(module,folder,gui=False):
+            def run(folder,gui=False):
                 output=root/folder/'rectified-grid.png'
                 argv=['ptransform_extended.py',str(source),*options,'--output',str(output)]
                 if not gui:argv+=corners
-                with patch.object(sys,'argv',argv),patch.object(module,'select_points',return_value=points),contextlib.redirect_stdout(io.StringIO()):
-                    module.main()
+                with patch.object(sys,'argv',argv),patch.object(app,'select_points',return_value=points),contextlib.redirect_stdout(io.StringIO()):
+                    app.main()
                 return output
-            previous=run(baseline,'baseline')
-            expected=json.loads(previous.with_name('rectified-grid-calibration.json').read_text())
+            # Use the frozen mappings as independent oracles for all transformed
+            # pixels. The platform's OpenCV handles interpolation and PNG encoding.
+            def expected_png(matrix, size):
+                pixels = cv2.warpPerspective(image, np.asarray(matrix), tuple(size),
+                                             flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+                success, encoded = cv2.imencode(".png", pixels)
+                self.assertTrue(success)
+                return encoded.tobytes()
+
+            rectified = expected_png(geometry["output_homography"], geometry["output_size_px"])
+            cropped = expected_png(reference["reference_homography"], reference["reference_size_px"])
             for gui in (False,True):
                 with self.subTest(gui=gui):
-                    output=run(app,'gui' if gui else 'cli',gui)
+                    output=run('gui' if gui else 'cli',gui)
                     overlay_path=output.with_name('m-grid.png')
                     overlay=cv2.imread(str(overlay_path))
                     self.assertIsNotNone(overlay)
                     self.assertEqual(overlay.shape,image.shape)
                     np.testing.assert_array_equal(overlay,app.draw_selection_overlay(image,points))
                     self.assertEqual(source.read_bytes(),original_bytes)
-                    self.assertEqual(output.read_bytes(),previous.read_bytes())
-                    self.assertEqual(output.with_name('rectified-grid-reference.png').read_bytes(),previous.with_name('rectified-grid-reference.png').read_bytes())
+                    self.assertEqual(output.read_bytes(),rectified)
+                    self.assertEqual(output.with_name('rectified-grid-reference.png').read_bytes(),cropped)
                     metadata=json.loads(output.with_name('rectified-grid-calibration.json').read_text())
                     self.assertEqual(metadata.pop('overlay_image'),'m-grid.png')
                     self.assertEqual(metadata,expected)

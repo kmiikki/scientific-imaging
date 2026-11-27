@@ -1,8 +1,8 @@
-# Cam-imgcheck v0.1.2
+# Cam-imgcheck v0.1.3
 
 Check Raspberry Pi CSI camera exposure settings and still-image brightness.
 The launcher is under `apps/capture/rpi/cam-imgcheck/`; its `source/` subdirectory
-contains application-specific modules and WYSIWYG fixes. Those modules do not
+contains the SPi patch to the [v0.1.2 import](../testing/CAM_IMGCHECK_IMPORT.md). Its application-specific modules do not
 replace other applications' shared code.
 
 ## Launch and dependencies
@@ -47,13 +47,13 @@ logic retain v0.1.2 behavior. AE/AWB can change images captured at different tim
 Comparison precedes lossy JPEG encoding; physical display brightness and color
 calibration are outside the digital comparison.
 
-**Hardware WYSIWYG acceptance remains pending.** IMX477/IMX708 image pairs,
-controls and the real display path need separate Raspberry Pi measurements.
-The hardware guide describes future acceptance, not a completed test run.
+One operator-confirmed tr2/IMX708 reference and still pair captured with v0.1.2
+passed all nine digital limits at 42,906 µs, gain 2 and manual focus 1.0 D.
+The low-contrast gray card was inconclusive. See the [platform matrix](../installation/PLATFORM_MATRIX.md) for the scope of each run.
 
 ## Tests and detailed guides
 
-Run the 34 camera-free application regressions from the repository root:
+Run the camera-free application regressions from the repository root:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -IB apps/capture/rpi/cam-imgcheck/source/tests/rpi_imgcheck/test_imgcheck.py

@@ -1,15 +1,14 @@
-# Scientific Imaging application installer v1.0
+# Scientific Imaging application installer
 
 Use a local checkout or an extracted source ZIP. Git metadata is not required.
-The supported installer hosts are Ubuntu and Raspberry Pi OS Trixie. Verify the
+This shell installer supports Ubuntu and Raspberry Pi OS Trixie. For Windows use the [Windows installer](WINDOWS_INSTALLATION.md). Verify the
 source package's origin before using sudo.
 
 The included `install_sci_apps.sh`, `verify_sci_apps.sh`, payload engine and
 shebang tool retain the existing rpi-images installation architecture: SHA-256
 manifests, ownership checks and permissions policy. No second checkout is needed.
 The controller recognizes an existing Ubuntu Science environment and distinguishes
-bundled local modules from external dependencies. It does not run APT, pip or
-Conda, alter the source checkout or environments, or change Bash activation.
+bundled local modules from external dependencies. The optional native Pi preview provisions its build packages through APT. Python applications use the existing environments.
 
 ## Paths and execution
 
@@ -34,7 +33,7 @@ Normal installation is root-owned: directories, entrypoint and USB Full's two
 native helpers are 0755; other payload files are 0644. Trusted-parent, symlink and
 source/target-overlap checks remain enforced. Target parents must not be writable
 by other users. Tests in a user-owned isolated target run as that user, without
-sudo. Run applications as a regular user; sudo can create root-owned caches.
+sudo. For a user-owned test target, export `PYTHONDONTWRITEBYTECODE=1` before running installed applications so Python does not add unowned caches to the verified payload. Run applications as a regular user; sudo can create root-owned caches.
 
 PATH uses `sci-path.sh`. A Pi base installation can supply `/opt/sci/bin` and
 `/opt/sci/bin-rpi`. This application installer does not edit startup files.
@@ -42,83 +41,161 @@ Where necessary, an administrator can use the included fragment with the host's
 existing shell/PATH policy. From `scripts/install/`, `. ./sci-path.sh` enables the
 paths for the current session. Diagnostics report missing or shadowed commands.
 
-## Raspberry Pi
+## Install and inspect the suite
+
+On Raspberry Pi OS Trixie:
 
 ```sh
 cd scientific-imaging/scripts/install
+sudo bash 01-install.sh
+bash 01-install.sh --all --plan
+sudo bash 01-install.sh --all
+```
+
+Interactive installation recommends the standard compatible commands and asks once
+after showing the plan. The menu also offers Camera and capture, Calibration
+and focus, ROI and image analysis, Video analysis and media conversion, and
+selection by description. Choose 0, press Enter at the confirmation prompt,
+or enter `n` to cancel. In automation, supply `--all`, a category, or one or
+more `--app NAME` arguments. An install with no selection requires a terminal.
+
+On Pi, the default menu choice and `--all` select the 74 standard commands. The camera category selects its standard subset. To add the native preview, use `--with-cam-preview` with `--all` or `--category camera`, choose the corresponding menu item, or install it separately with `--app cam-preview`. The installer reports unsupported commands
+separately from supported commands whose prerequisites are missing. It processes
+independent commands after a dependency, verification or native build failure.
+
+```sh
+bash 01-install.sh --category analysis --plan
+sudo bash 01-install.sh --app roi-crop.py --app video-timing.py
 /usr/bin/python3 -IB sci_apps.py list
-bash 01-install.sh --app vrecorder-full-rpi.py --app cam-preview --plan
-sudo bash 01-install.sh --app vrecorder-full-rpi.py --app cam-preview
-bash 02-diagnose.sh --app vrecorder-full-rpi.py --app cam-preview
-sudo bash 03-update.sh --app vrecorder-full-rpi.py --app cam-preview
 ```
 
-`cam-preview` is optional and must be selected explicitly. Its build failure does
-not prevent processing other selected applications. Camera dependencies are
-checked with `/opt/rpi`; general dependencies with `/opt/lab314`. Full additionally
-needs PyAV and existing FFmpeg/FFprobe tools. The installer does not install them.
-
-## Ubuntu
-
-General applications use the existing Scientific Python **science** environment.
-Its root is selected with `--science-root`, `MAMBA_ROOT_PREFIX`, or an unambiguous
-existing `~/.local/state/scientific-python/installations.json` registry entry.
-For sudo installation, pass the root verified from the existing installation
-explicitly: root's HOME is not the invoking user's configuration.
+For Ubuntu, pass the root containing `envs/science` with `--science-root`.
+The installer also accepts `MAMBA_ROOT_PREFIX` or one unambiguous root in
+`~/.local/state/scientific-python/installations.json`. An explicit path avoids
+using root's settings under sudo.
 
 ```sh
-cd scientific-imaging/scripts/install
-# Set SCI_ROOT to the verified root of your existing Scientific Python installation.
-SCI_ROOT=/path/to/existing/scientific-python
-bash 01-install.sh --app video-timing.py --science-root "$SCI_ROOT" --plan
-sudo bash 01-install.sh --app video-timing.py --science-root "$SCI_ROOT"
-bash 02-diagnose.sh --app video-timing.py
-sudo bash 03-update.sh --app video-timing.py --science-root "$SCI_ROOT"
+SCI_ROOT=/absolute/science-root
+bash 01-install.sh --all --science-root "$SCI_ROOT" --plan
+sudo bash 01-install.sh --all --science-root "$SCI_ROOT"
 ```
 
-Replace the example path before running the commands. Pi applications are not
-installed on Ubuntu, and `/opt/rpi` is not assumed there.
+Run `--plan` as an ordinary user against the intended prefix. It verifies
+source and available prerequisites without publishing files, installing
+dependencies, building applications or touching the Python environments. The
+plan estimates logical installed Python payload bytes. Native build space,
+native payloads and filesystem overhead are reported separately or excluded
+from the estimate. Python staging uses writable RAM storage. Where `/dev/shm`
+and `/tmp` are unsuitable, set `TMPDIR` to a writable tmpfs.
 
-## Updates, removal and results
-
-Repeat `--app NAME` for each [selected application](SCIENTIFIC_IMAGING_APP_CATALOG.md).
-Identical content yields `KEEP`; changed content is updated with `03-update.sh`.
-The Python payload version hashes source content and interpreter path; it does
-not replace the application's own version number. Existing application settings
-lookup and output paths are retained; user data is not migrated.
+## Diagnose, update and remove
 
 ```sh
-sudo bash 04-remove.sh --app video-timing.py --plan
-sudo bash 04-remove.sh --app video-timing.py
+bash 02-diagnose.sh --all
+sudo bash 03-update.sh --all
+bash 04-remove.sh --all --plan
+sudo bash 04-remove.sh --all --approve-all
 ```
 
-Removal verifies ownership and checksums and removes only that installer's
-command, payload version and manifest. Other files, settings, research data and
-Python environments remain. Changed or foreign payloads are rejected. A separately
-installed Cam-imgcheck pilot can be diagnosed and preserved, but is not silently
-adopted or removed; maintain it using its own original installation manifest.
+For these lifecycle commands, `--all` reads the managed ownership records at
+the selected prefix. On Pi, bulk diagnostics also report the native preview
+when it is absent or a previous build failed. Updates preserve the installed selection and use the
+recorded Ubuntu interpreter unless an explicit `--science-root` is given.
+`KEEP` means the existing payload identity and verification checks match.
+Diagnostics report the manifest-verified payload, interpreter, command,
+effective PATH lookup, runtime prerequisites and known limits. Camera and
+desktop operation are separate tests. Diagnose a specific command with
+`--app NAME`, including `cam-preview` when investigating a previous failed
+installation without a managed binary.
 
-Each component has a PASS/FAIL result, followed by a run summary:
+Bulk removal needs `--approve-all` after review. A single application can be
+removed explicitly with `--app NAME`. Removal verifies the exact relative
+symlink, ownership and checksums before deleting the command, payload and
+its ownership record. It does not need the application's runtime dependencies.
+User configuration, calibration, ROI, measurements and other data outside the
+verified payload stay in place. Unexpected files inside a payload block removal.
+A separately installed verified Cam-imgcheck pilot is reported as `SKIPPED`.
+Maintain that pilot with its original manifest.
 
-| Result | Exit code | Meaning |
+Re-run the selected install after fixing a reported prerequisite or after a
+rolled-back install failure. For a missing command whose ownership record and
+payload are intact:
+
+```sh
+bash 01-install.sh --app roi-crop.py --repair --plan
+sudo bash 01-install.sh --app roi-crop.py --repair
+bash 02-diagnose.sh --app roi-crop.py
+```
+
+Repair restores only the verified link. Where the owned payload is missing or
+has changed, keep the files for administrator review and restore the exact
+recorded version from a verified backup. Use a fresh isolated `--target` to
+verify the source release before recovering a damaged prefix. Repair never
+adopts or overwrites a foreign command. The update rollback covers handled
+errors. Recovery after sudden power loss requires separate acceptance.
+
+| Exit | Result | Meaning |
 |---|---|---|
-| SUCCESS | 0 | Every selected component succeeded |
-| PARTIAL | 2 | Some components succeeded and others failed |
-| FAILED | 1 | All selected components failed or a prerequisite prevented the run |
+| 0 | SUCCESS | All applicable selected work passed, or there was no managed work. |
+| 2 | PARTIAL | Some selected commands passed and others failed. Invalid arguments also return 2, without a report. |
+| 1 | FAILED | No selected command passed, or platform or prefix validation stopped the run. |
 
-Invalid arguments can also produce argparse exit code 2 without a component
-summary. `--plan` does not build or publish applications. Diagnostics do not
-change the installation; Python imports run with bytecode writing disabled.
+When install encounters a different managed version, use the update entry point
+to refresh that application. For a migration of an existing installation, plan
+and run the update before installing the newly selected applications.
 
-The existing payload engine restores the prior payload after a handled update
-exception. This is not a power-loss recovery guarantee. C++ is built before
-changing the current command; the new ELF, fork libraries and loader are checked
-before atomically replacing the command symlink. Build/publication failure keeps
-the old command. The latest preview failure is recorded in
-`lib/.sci-apps-v1/cam-preview-last-error.json` and remains visible to diagnostics
-even when the old binary is still usable.
+Plan readiness is `READY` or `KEEP`. Install and update report `INSTALLED`,
+`UPDATED` or `KEEP`; diagnostics report `PASS`. The summary distinguishes
+`MISSING DEPENDENCY`, `UNSUPPORTED`, `SKIPPED` and `FAIL`. Known feature
+limits and pending hardware acceptance are shown separately. Bulk installation
+exclusions do not count as failures. An explicitly selected unsupported
+application does count as a failure.
 
-## Building optional C++ preview
+## Update from the 90-command pilot
+
+From the new package, run `03-update.sh --all --plan` and review the removals,
+then run `03-update.sh --all` with the same prefix. This removes the eleven
+retired commands through their ownership receipts, including installations
+containing only retired commands. It updates surviving applications in place.
+Run `02-diagnose.sh --all` afterwards. Use the same `--target` and environment
+selection for all commands. Repair restores a missing verified command link.
+Normal removal retains the shared runtime and system build tools.
+
+## Integration with the Pi base installer
+
+The base installer should approve a specific trusted local source with reviewed
+ownership, permissions and content hashes. It should provision the prerequisites
+in the appropriate environments and use the same source and prefix to plan and
+apply. Existing source approval must also cover `app-catalog.json`, the other
+installer files and the application source the installer could execute.
+
+```sh
+/usr/bin/python3 -IB "$source/scripts/install/sci_apps.py" list --json
+bash "$source/scripts/install/01-install.sh" --all --plan --json
+sudo bash "$source/scripts/install/01-install.sh" --all
+bash "$source/scripts/install/02-diagnose.sh" --all
+sudo bash "$source/scripts/install/03-update.sh" --all
+```
+
+Catalog and plan JSON use `schema: 1`. Catalog `applications` list names,
+categories, install platforms, environments, prerequisites and native build
+requirements. The plan lists host platform, prefix, selection size, per-app
+`selected`, `status`, `managed`, `installed_version`, and dependency
+checks including their type, status and optionality. Build expectations are
+listed as `native_build`. Consumers should save every emitted report, including on exit 1 or 2.
+Use selected plan rows for scope preview, and managed rows from
+`02-diagnose.sh --all --plan --json` to reconcile ownership after an install or
+a partial result. For older source releases keep explicit `--app` selection.
+In the base installer, replace the suite-wide requirement to repeat
+`--imaging-app` with this plan and full-install path. Keep the existing explicit
+source approval and per-application selection. Extend the source hash coverage
+to the JSON catalog and the executable source, including config manifests and
+the shebang tool. Record only applications whose ownership can be verified
+afterwards, so subsequent base lifecycle operations do not claim an external or
+failed install. The base installer can continue supplying `sci-path.sh` through
+its own account-independent PATH policy. [Consolidated dependencies](TRIXIE_BUILD_DEPENDENCIES.md)
+
+## Building the native C++ preview
 
 The controller uses `platform/raspberry-pi/cam-preview/rpicam-apps` and its existing
 Meson/Ninja project. No separate C++ installer, wrapper or build system is needed.
@@ -130,10 +207,11 @@ The Meson `cam-preview` target is `install:false`. The installer copies the ELF,
 its own librpicam_app and matching preview/postproc plugins into
 `/opt/sci/lib/cam-preview-<version>/`. Meson prefix/libdir and rpath point to that
 same version. It does not run `meson install` or replace other rpicam programs or
-system libraries. Builds use at most two jobs and no network downloads.
-Temporary builds use `/dev/shm`, requiring 512 MiB free and MemAvailable of at
-least 2 GiB. The intended host is an 8 GiB Pi 5; these are capacity prerequisites,
-not an exact compiler-memory bound.
+system libraries. Meson builds the preview and its DRM, EGL and core postprocessing
+targets with two jobs and downloads disabled. APT can use the network to provide
+the packages required before compilation. The installer checks for 512 MiB free
+in `/dev/shm` and 2 GiB available RAM. The compiler runs as an ordinary user,
+including when the installer publishes to a root-owned system prefix.
 
 A bounded prior Pi test built against libcamera 0.8 and displayed actual IMX477
 images in X11/EGL. Compatibility fixes cover a missing Span header, named enum
@@ -145,8 +223,7 @@ An older independently installed `/usr/local/bin/cam-preview` may shadow the new
 command or need an unavailable ABI. Use `/opt/sci/bin-rpi/cam-preview` explicitly
 in that case. Diagnostics warn about shadowing; the installer does not alter a
 foreign binary or PATH order. Removal/renaming belongs to the administrator.
-See [Trixie development requirements](TRIXIE_BUILD_DEPENDENCIES.md); this installer
-checks them without installing packages.
+See the [native component commands, package retention and recovery procedure](NATIVE_PREVIEW.md) and [Trixie development requirements](TRIXIE_BUILD_DEPENDENCIES.md).
 
 ## Ubuntu USB Full native helpers
 
@@ -190,3 +267,7 @@ The prior installer acceptance covered selected lifecycle paths, a short IMX477
 recording, native preview and synthetic Ubuntu Full. It did not exercise every
 catalog entry, all sensors/ABIs, long recordings, power loss or a clean fleet
 installation. Use the application-specific test procedures for those checks.
+
+See the [physical camera and analysis checklist](../testing/SCIENTIFIC_IMAGING_ACCEPTANCE.md) for acceptance by board, sensor and workflow.
+
+See the [suite validation report](SCIENTIFIC_IMAGING_SUITE_VALIDATION.md) for measured storage, installer results and physical tests.

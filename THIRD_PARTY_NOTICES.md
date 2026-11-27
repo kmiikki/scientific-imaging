@@ -31,10 +31,20 @@ its notices/license; modified versions must also meet the applicable GPL terms. 
 library or Meson source dependency. This file's terms do not automatically change
 the license of unrelated application code.
 
-The historical `legacy/rpi-camera/` tree has its own GPLv3 license and attribution;
-it is not a root license for current Scientific Imaging. It is outside the proposed
-active source release. Do not copy historical code into MIT-only scope without
-checking the relevant rights and provenance.
+The packaged RGBmean, RGBXY, internal-ratios and peaks applications are
+from Kim Miikki's rpi-camera repository (9e8336d355116e251e4dc71a2dbbc60c20a28cbf).
+The upstream [licenses.txt at this revision](https://github.com/kmiikki/rpi-camera/blob/9e8336d355116e251e4dc71a2dbbc60c20a28cbf/licenses.txt) specifies MIT for all scripts except `numlog.py`, which is GPLv3. SPi excludes `numlog.py` from its source selection, installers, reference material and distributions. Retain the upstream
+[2020 MIT notice](apps/analysis/color/rpi-camera-MIT.txt).
+The inventoried 2020 MIT image, geometry and gain-analysis tools retain that notice. The external historical checkout is outside the release.
+
+The retained RATCV plot options in rgbxy-iratios.py and testlines.py carry the [2022 MIT notice](apps/analysis/color/ratcv-MIT.txt). Their [pinned source](https://github.com/kmiikki/ratcv/tree/a41f2e87fbcf4b8af4f7a2a85c99ce0732d3189c/python) identifies each original entrypoint.
+
+Kim Miikki confirmed authorship and granted permission on 27 November 2026 to distribute the original `rgbmean-unit.py` under MIT in SPi. The [first BVI revision](https://github.com/Kurkijoni/bvi-nucleation-pipeline/blob/8a56b7b04dd9cbd4bddf22aa532eac4e121caf5b/rgbmean-unit.py) preserves Git blob `ae64a5c57169d58f1081049bc16df12447307188`. That command was retired from the final SPi source and all installers. The grant and pinned historical source remain documented. Later BVI-specific changes have separate provenance.
+
+The successive-frame MAD/MSD program is the mad-analysis/rgbxy-masd.py source
+from Kim Miikki's pchip-onset-analysis, Git blob 6b84da6195e4d4c6c18b819695ca1d42b39bca29.
+Retain its [2026 MIT notice](apps/analysis/color/pchip-onset-analysis-MIT.txt).
+The [analysis guide](docs/testing/COLOUR_ANALYSIS.md) identifies SPi adaptations.
 
 ## External dependencies, not bundled libraries
 
@@ -78,3 +88,22 @@ terms; keeping a dependency external does not authorize a future binary bundle.
 
 Use the exact vendored/installed version and its per-file notices as evidence;
 upstream main-branch documents do not silently change a locally supplied license.
+
+The additional colour, histogram and RGB smoothing scripts
+from rpi-camera share its 2020 MIT notice.
+
+Kim Miikki wrote `rgb-der.py` on a Raspberry Pi. Joni Kurki later used it
+in his master's thesis and preserved the script in his
+[BVI Nucleation Pipeline repository](https://github.com/Kurkijoni/bvi-nucleation-pipeline).
+The [first commit on 13 February 2025](https://github.com/Kurkijoni/bvi-nucleation-pipeline/commit/8a56b7b04dd9cbd4bddf22aa532eac4e121caf5b)
+credits Miikki's prior work. The [archived upstream file](https://github.com/Kurkijoni/bvi-nucleation-pipeline/blob/d8cdd423a866f331a737ee3c2573692f5756d741/rgb-der.py)
+has SHA-256 `90451367be007a680537a991f29f1f43819ef6dbbcdd24c4e4c539742301c7da`.
+
+On 27 November 2026, Kim Miikki confirmed his original authorship and granted
+permission to publish the original and updated `rgb-der.py` under the MIT
+license as part of Scientific Imaging Suite. The installed script carries
+the copyright notice, SPDX identifier and full MIT terms. SPi's existing
+time-column conversion and input validation changes are preserved.
+
+The original mgiprofile R package is by Kim Miikki (2025, MIT + file LICENSE);
+its unmodified source distribution is retained in reference/mgiprofile.

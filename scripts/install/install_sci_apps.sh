@@ -10,7 +10,7 @@ approval=
 mode=install
 usage() {
     echo "Usage: $0 [--source SCIENTIFIC_IMAGING] [--target ABSOLUTE_PREFIX] [--profile JSON]"
-    echo '       [--plan | --verify | --remove] [--approve APPLICATION]'
+    echo '       [--plan | --verify | --remove-plan | --remove] [--approve APPLICATION]'
 }
 while (($#)); do
     case "$1" in
@@ -18,7 +18,7 @@ while (($#)); do
         --target) target=$2; shift 2 ;;
         --profile) profile=$2; shift 2 ;;
         --approve) approval=$2; shift 2 ;;
-        --plan|--verify|--remove)
+        --plan|--verify|--remove-plan|--remove)
             [[ $mode == install ]] || { usage >&2; exit 2; }
             mode=${1#--}; shift ;;
         --help) usage; exit 0 ;;
@@ -64,16 +64,17 @@ if [[ $mode == verify ]]; then
     verify
     exit 0
 fi
-if [[ $mode != remove ]]; then
+if [[ $mode != remove && $mode != remove-plan ]]; then
     payload preflight
 fi
 if ((present)); then
-    if [[ $mode == remove ]]; then
+    if [[ $mode == remove || $mode == remove-plan ]]; then
         payload tree "$runtime"
     else
         verify; echo "KEEP $link"; exit 0
     fi
-elif [[ $mode == remove ]]; then
+elif [[ $mode == remove || $mode == remove-plan ]]; then
+    [[ $mode == remove ]] || fail "missing $link"
     echo "Already absent: $name"; exit 0
 fi
 
@@ -83,7 +84,7 @@ echo "  Source: $source_dir"
 echo "  Runtime: $runtime"
 echo "  Command: $link -> $relative"
 echo "  Directories: $target/{bin,bin-rpi,lib}"
-[[ $mode != plan ]] || exit 0
+[[ $mode != plan && $mode != remove-plan ]] || exit 0
 if [[ -z $approval ]]; then
     [[ -t 0 ]] || fail "supply --approve $name for unattended installation"
     read -r -p 'Apply this plan? [y/N] ' answer || exit 1
