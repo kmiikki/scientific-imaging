@@ -1,6 +1,6 @@
 # Application versions and provenance
 
-The versions below identify the application entrypoints. The installer version is 1.1.1. The package ID and SHA-256 identify the exact source distribution. Cam-imgcheck 0.1.3 and native cam-preview 0.2.3 keep their independently versioned source bundles.
+The versions below identify the application entrypoints. The installer version is 1.1.1. The package ID and SHA-256 identify the exact source distribution. Cam-imgcheck 0.1.4 and native cam-preview 0.2.3 keep their independently versioned source bundles.
 
 A source ID is the historical entrypoint digest. The prior column records the accepted 90-command pilot version or source label where available. Original upstream versions and file revisions are recorded in the [historical inventory](../testing/HISTORICAL_INVENTORY.md) and its provenance tables. The [platform matrix](PLATFORM_MATRIX.md) records dependencies and hardware evidence.
 
@@ -19,7 +19,7 @@ A source ID is the historical entrypoint digest. The prior column records the ac
 | [bw-rgbsplit.py](../../apps/analysis/color/bw-rgbsplit.py) | 1.0.1 | 1.0.1 | `87c0bb35b7f7` | Existing version retained. | Native-depth channels; no channel-to-gray intensity calculation. |
 | [calen.py](../../apps/analysis/image/calen.py) | src fb1bb92 / SPi 1 | 1.0.0 | `201cde87b8d9` | First numbered SPi release; previous source ID recorded. | Arithmetic profile intensity in 8-bit DN for the calibration/test series. |
 | [calscale.py](../../apps/analysis/image/calscale.py) | 1.0.1 | 1.0.1 | `be081ea27b9d` | Existing version retained. | Arithmetic profile intensity in 8-bit DN for the calibration/test series. |
-| [cam-imgcheck](../../apps/capture/rpi/cam-imgcheck/cam-imgcheck.py) | 0.1.3 | 0.1.3 | `b431cfc7abcd` | Existing version retained. | Weighted OpenCV 8-bit measurement, specific to this validated algorithm. |
+| [cam-imgcheck](../../apps/capture/rpi/cam-imgcheck/cam-imgcheck.py) | 0.1.3 | 0.1.4 | `b431cfc7abcd` | CSI-only selection and optional fast LIVE. | Weighted OpenCV 8-bit measurement, specific to this validated algorithm. |
 | [cam-preview](../../platform/raspberry-pi/cam-preview/rpicam-apps) | 0.2.3 | 0.2.3 | `f71317c06e5a` | Existing version retained. | No scalar scientific GRAY calculation in the command. |
 | [camera-config.py](../../apps/calibration/camera-characterization/camera-config.py) | src 1e0ddc0faf77 | 1.0.0 | `1e0ddc0faf77` | First numbered SPi release; previous source ID recorded. | No scalar scientific GRAY calculation in the command. |
 | [camera-rpi.py](../../apps/capture/rpi/camera-rpi.py) | 1.0 | 1.0 | `c747053914ec` | Existing version retained. | Weighted conversion for optional view, export or motion analysis; capture retains its negotiated format. |

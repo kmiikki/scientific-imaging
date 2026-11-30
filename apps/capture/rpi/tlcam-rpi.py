@@ -365,7 +365,7 @@ def ask_start(preview, cap, stop):
 
 def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
         sync=initial_sync, fraction=get_sec_fractions, preview_factory=TimelapsePreview):
-    cameras = still.rc.camera_rpi.discover_cameras() if cameras is None else cameras
+    cameras = still.rc.camera_rpi.discover_cameras(index=args.camera, device=args.device) if cameras is None else cameras
     if args.list_cameras:
         still.rc._print_cameras(cameras)
         return 0

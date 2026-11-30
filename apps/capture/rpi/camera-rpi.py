@@ -464,7 +464,7 @@ def configure_camera(cap, config, args, report):
 
 
 def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindow):
-    cameras = rc.camera_rpi.discover_cameras() if cameras is None else cameras
+    cameras = rc.camera_rpi.discover_cameras(index=args.camera, device=args.device) if cameras is None else cameras
     if args.list_cameras:
         rc._print_cameras(cameras)
         return 0

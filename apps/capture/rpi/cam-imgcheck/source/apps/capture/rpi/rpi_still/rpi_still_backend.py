@@ -8,6 +8,9 @@ from datetime import datetime
 import json
 import math
 import time
+
+import numpy as np
+
 if __package__:
     from .rpi_still_deps import roi_camera as rc
 else:
@@ -100,6 +103,27 @@ class StillCapture(rc.PicameraCapture):
             return super().read(record_preview=record_preview)
         finally:
             self.resolution = original
+
+    def read_lores(self):
+        """Own one RGB lores frame without changing the verifier's state."""
+        if self.closed or not self.started:
+            raise rc.ROICameraError('read requested from a stopped camera')
+        picam = self.picam.real
+        job = picam.capture_request(wait=False, flush=False)
+        try:
+            request = picam.wait(job, timeout=self.timeout)
+        except TimeoutError:
+            picam.cancel_all_and_flush()
+            raise
+        try:
+            image = request.make_array('lores').copy()
+            metadata = dict(request.get_metadata())
+        finally:
+            request.release()
+        width, height = self.preview_resolution
+        if image.shape != (height, width, 3) or image.dtype != np.uint8:
+            raise rc.ROICameraError('unexpected RGB lores frame shape or dtype')
+        return image, metadata
 
     def capture_still(self, *, timed=False, companion=None):
         self.picam.companion = companion

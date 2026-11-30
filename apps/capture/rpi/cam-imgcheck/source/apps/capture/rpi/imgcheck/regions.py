@@ -29,6 +29,16 @@ def manual_region(size, xywh):
     return Region('manual', exact_bounds(data, *size), size, original=data)
 
 
+def stream_rect(xywh, main_size, stream_shape):
+    """Cover the native main ROI with corresponding pixels in a shared-FOV stream."""
+    x, y, w, h = xywh
+    mw, mh = main_size
+    sh, sw = stream_shape[:2]
+    x0, y0 = x * sw // mw, y * sh // mh
+    x1, y1 = ((x + w) * sw + mw - 1) // mw, ((y + h) * sh + mh - 1) // mh
+    return x0, y0, x1 - x0, y1 - y0
+
+
 def scaler_crop(metadata):
     crops = metadata.get('ScalerCrops')
     rect = crops[0] if crops else metadata.get('ScalerCrop')

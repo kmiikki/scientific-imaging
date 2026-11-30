@@ -1,18 +1,20 @@
-# WYSIWYG brightness agreement 0.1.2
+# WYSIWYG brightness agreement
 
 ## Implemented capture path
 
-LIVE and still share the full-size RGB888 main stream, sensor mode and Picamera2
-configuration. Every displayed frame passes the existing StillCapture freshness
-and control checks. Only its display copy is resized. RGB/GRAY analysis uses
+Verified LIVE (the default) and still share the full-size RGB888 main stream,
+sensor mode and Picamera2 configuration. Each main frame passes the existing
+StillCapture freshness and control checks. Only its display copy is resized. RGB/GRAY analysis uses
 original 8-bit pixels before overlays. Exposure is not shortened by a preview FPS
 target. Requests beyond mode/FrameDurationLimits and manual exposure read back too
 short are rejected under the original tolerances.
 
-The considered paths were A (lores display in the same configuration), B (main
-image display copy) and C (configuration switching). This version implements B.
-The same digital main source removes the need for a separate display stream.
-A same-CompletedRequest comparison is supplied for A; C is unnecessary here.
+Fast LIVE displays RGB lores from the same configuration without restarting the
+camera or running the settle sequence for every preview frame. It refreshes
+lores statistics at roughly 5 Hz. On P or Space/Enter the program displays a
+settled full-size main reference and waits for explicit approval. The approved
+main image and the subsequent fresh, settled main still are the inputs to
+WYSIWYG. Lores remains a framing and exposure aid.
 
 Space/Enter retains exactly the displayed frame record as reference; a newly
 completed background preview may be discarded. The fresh still is compared with

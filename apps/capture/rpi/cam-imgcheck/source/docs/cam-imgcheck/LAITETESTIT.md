@@ -66,7 +66,7 @@ ssh @opts $target "cd '$stage/src' && /usr/bin/python3 -B scripts/install-cam-im
 if ($LASTEXITCODE -ne 0) { throw 'Temporary installation failed' }
 ```
 
-The bundled installer copies helpers to its own `lib/cam-imgcheck-0.1.3` and the
+The bundled installer copies helpers to its own `lib/cam-imgcheck-0.1.4` and the
 launcher to `bin/cam-imgcheck.py`. It works from another directory without global
 PYTHONPATH changes. Identical content can be reinstalled; differing destination
 content is rejected. Its separate permanent-prefix option is
@@ -255,3 +255,64 @@ PY
 
 Record control readback, GUI behavior and section 5 WYSIWYG results separately.
 Copy these output directories using section 3's scp pattern.
+
+## v0.1.4 acceptance on 1 December 2026
+
+The Raspberry Pi 5 Model B Rev 1.0 (tr2, Trixie arm64, libcamera
+`v0.8.0+rpt20261104`, OpenCV 4.10.0/Qt) had a CSI Camera Module 3 (IMX708,
+Picamera2 index 0) and a Logitech C920 (046d:082d, index 1). The Python CSI
+programs listed only the IMX708. Cam-imgcheck listed three IMX708 modes without
+an explicit selector. `--camera 1` and the C920's exact `--camera-id` returned a
+USB/UVC error before opening it. `camera-usb.py --list-cameras` still listed the
+C920. With `LIBCAMERA_PIPELINES_MATCH_LIST=uvcvideo`, the attached C920 was the
+sole libcamera device. The CSI commands reported that no supported CSI camera
+was present, and the USB list still found the C920.
+
+The existing native cam-preview 0.2.3 was rebuilt on the Pi. Its
+`--list-cameras` reported only the IMX708, and the UVC-only pipeline listed no
+cameras. The EGL/XWayland preview opened at 1280×720 and exited on timeout.
+
+Both LIVE modes were measured with the same sensor mode (2), 4608×2592 main
+stream, 30 ms exposure, analogue gain 2, manual WB gains 1.779141/2.313547,
+1 D focus, 3200×1800 ROI, RGB+GRAY histogram and 90° rotation. Counts were
+taken from new frames presented with HighGUI and new histogram samples over
+roughly 12 seconds per mode.
+
+| Mode | Live image rate (Hz) | Histogram rate (Hz) |
+| --- | ---: | ---: |
+| `verified` | 0.63–0.69 | 0.63–0.69 |
+| `fast` | 12.68–14.32 | 4.71–4.74 |
+
+In fast LIVE the harness pressed P, checked that the verified main reference
+was visible, and sent Enter. The subsequent main still passed freshness and
+three consecutive control checks. Both PNGs matched their saved SHA-256
+digests, and the pair was within all digital comparison limits.
+`--once --preview-mode fast` also saved a settled main still with full analysis.
+For a manual retest on this camera configuration, run these flags from the
+bundle root, substituting a dedicated output directory and running each mode
+separately. In fast mode, press P and approve the displayed reference with Enter.
+
+```bash
+python3 -B apps/capture/rpi/cam-imgcheck.py --camera 0 --sensor-mode 2 \
+  --resolution 4608x2592 --shutter 30000 --ag 2 --awbgains 1.779141,2.313547 \
+  --lens-position 1 --roi-px 704,408,3200,1800 --rotate 90 --hist-mode RGB+GRAY \
+  --display-width 840 --display-height 610 --preview-mode fast --capture roi \
+  --save-reference --output-dir "$out"
+```
+
+The two-CSI menu and the ELP identity (32e4:5234) were exercised with simulated
+inventory. Physical IMX708 + ELP, two CSI cameras and unplugging the CSI flex
+cable are open. Qt opened cam-imgcheck on the Wayland desktop with default
+settings and with `QT_QPA_PLATFORM=wayland`. The transient failure from the
+earlier office installation remains open. Its command and stderr were unknown.
+The C920 `KeyError: 'size'` was a separate camera selection error. For any
+recurrence, record the exact command, complete stderr and whether the window
+appeared before exiting.
+
+The Pi regression run passed 458 tests, including all 41 cam-imgcheck tests.
+Two environment-specific tests were skipped (opt-in native keyboard shutdown
+and the installer fixture for a machine without /opt/rpi).
+The cam-imgcheck suite exercised camera menu selection, stream cadence, ROI
+mapping and rotation, request cleanup on failure, and the retained verified
+still path. Raw logs, test harnesses, captured images and checksums are retained
+locally under `repo-build-reports/cam-imgcheck-0.1.4/`.

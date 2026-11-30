@@ -1,4 +1,4 @@
-# Cam-imgcheck v0.1.3
+# Cam-imgcheck v0.1.4
 
 Check Raspberry Pi CSI camera exposure settings and still-image brightness.
 The launcher is under `apps/capture/rpi/cam-imgcheck/`; its `source/` subdirectory
@@ -15,8 +15,11 @@ python3 -B apps/capture/rpi/cam-imgcheck/cam-imgcheck.py --version
 python3 -B apps/capture/rpi/cam-imgcheck/cam-imgcheck.py --camera 0 --shutter 20000 --ag 2
 ```
 
-`--shutter` is in microseconds; `--ag` is a multiplier. `--camera`/`--camera-id`
-selects the camera; `--sensor-mode` and `--resolution WxH` select geometry.
+`--shutter` is in microseconds and `--ag` is a multiplier. `--list-cameras` shows CSI
+cameras with their original Picamera2 indices. A single CSI camera is selected
+automatically. With several, a terminal opens the selection menu automatically
+(`-i` is also accepted). In scripted use select `--camera INDEX` or `--camera-id ID`.
+USB/UVC cameras are excluded. Use `--sensor-mode` and `--resolution WxH` for geometry.
 `--awb`/`--awbgains R,B` controls white balance; `--lock-controls` freezes measured
 startup EXP/AG/WB. Select an area with `--roi-file FILE` or `--roi-px X,Y,W,H`.
 `--rotate`, `--format png|jpg` and `--output-dir DIR` control output.
@@ -41,11 +44,16 @@ silently skipped. A bundled example is
 
 ## WYSIWYG and limitations
 
-Preview/still brightness agreement takes priority over frame rate. LIVE and still
-use the same verified full-size main stream. Exposure, gain, WB, ISP and imaging
-logic retain v0.1.2 behavior. AE/AWB can change images captured at different times.
-Comparison precedes lossy JPEG encoding; physical display brightness and color
-calibration are outside the digital comparison.
+`--preview-mode verified` is the default. It settles and analyses each displayed
+full-size main frame. `--preview-mode fast` shows RGB lores without settling each
+frame. The histogram and other lores statistics refresh at about 5 Hz. X changes
+the LIVE mode and the footer shows the active mode.
+
+Both modes use a fresh, settled main frame and full analysis for measurements,
+including `--once` and P. From fast LIVE, P or Space/Enter first freezes and
+displays a verified main reference. Press Enter, Space or P to approve it or
+L to return to LIVE. AE/AWB can change images captured at different times.
+Digital comparison uses the uncompressed frames.
 
 One operator-confirmed tr2/IMX708 reference and still pair captured with v0.1.2
 passed all nine digital limits at 42,906 µs, gain 2 and manual focus 1.0 D.

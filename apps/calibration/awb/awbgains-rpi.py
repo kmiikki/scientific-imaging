@@ -156,6 +156,13 @@ class AWBApp:
         self.last_stats = "Press S to measure, R for roi.json, M for auto/optimize"
         if path:
             self.load_json_roi(verbose=True)
+        directory = Path(__file__).resolve().parent
+        helpers = directory / "rpi_preview"
+        if not (helpers / "camera_rpi.py").is_file():
+            helpers = directory.parent.parent.parent / "shared/usb-tools/camera_tests_10"
+        sys.path.insert(0, str(helpers))
+        from camera_rpi import select_camera_index
+        args.camera = select_camera_index(args.camera)
         self.camera = Picamera2(args.camera)
         config = make_configuration(self.camera, args, libcamera)
         self.camera.configure(config)
@@ -715,7 +722,7 @@ def self_test():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    p.add_argument("--camera", type=int, default=0)
+    p.add_argument("--camera", type=int, help="Picamera2 CSI index; default first CSI camera")
     p.add_argument("--width", type=int, default=960)
     p.add_argument("--height", type=int, default=540)
     p.add_argument("--roi", default=None, help="Normalized manual ROI x,y,w,h; default central 50 percent")
@@ -823,6 +830,8 @@ def main():
         app.run()
     except KeyboardInterrupt:
         print("Interrupted; closing camera")
+    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+        p.exit(1, f"awbgains-rpi: {exc}\n")
     finally:
         if app is not None:
             app.close()

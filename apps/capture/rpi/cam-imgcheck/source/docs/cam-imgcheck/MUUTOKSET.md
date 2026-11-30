@@ -1,5 +1,14 @@
 # Cam-imgcheck version history
 
+## SPi 0.1.4, 2026-12-01
+
+- CSI camera selection excludes USB/UVC devices and keeps the Picamera2 indices.
+  An interactive terminal opens a menu when more than one CSI camera is found.
+- Fast LIVE uses RGB lores with a separate histogram cadence. Verified LIVE
+  remains the default. X toggles the two modes.
+- Captures retain the verified main path. A capture from fast LIVE requests
+  explicit approval of a settled main reference before comparing.
+
 ## SPi 0.1.3, 2026-11-27
 
 On tr2 with Picamera2 0.3.39 the old helper returned success from a Focused

@@ -1,4 +1,4 @@
-# cam-imgcheck.py 0.1.3
+# cam-imgcheck.py 0.1.4
 
 Commands in this guide run from the bundled `source/` directory. For the repository
 launcher, see the [repository usage guide](../../../../../../../docs/cam-imgcheck/README.md).
@@ -7,10 +7,15 @@ launcher, see the [repository usage guide](../../../../../../../docs/cam-imgchec
 
 Use a working graphical camera session. This example selects the reported IMX708
 index, 30 ms exposure and gain 2. Display and still share the same configuration's
-RGB888 main stream; a display copy is resized without normalizing 8-bit levels.
+RGB888 main stream by default. A display copy is resized with the original 8-bit levels.
+
+Check `--list-cameras` for the index on your Pi. USB/UVC devices do not appear in
+the CSI list. The only CSI camera is selected automatically. With several CSI
+cameras the menu opens on a terminal, with or without `-i`. For unattended runs
+with several cameras use `--camera INDEX` or `--camera-id ID`.
 
 ```bash
-python3 apps/capture/rpi/cam-imgcheck.py --camera 1 --resolution 1280x720 --shutter 30000 --ag 2 --awb-lock --hist-mode RGB+GRAY --save-reference --output-dir measurement
+python3 apps/capture/rpi/cam-imgcheck.py --camera 0 --resolution 1280x720 --shutter 30000 --ag 2 --awb-lock --hist-mode RGB+GRAY --save-reference --output-dir measurement
 ```
 
 1. Frame the target. LIVE `req/actual` pairs show requested EXP (µs)/AG (multiplier)
@@ -37,6 +42,14 @@ python3 apps/capture/rpi/cam-imgcheck.py --camera 1 --resolution 1280x720 --shut
    save region and selected rotation, without recapture. L returns to LIVE.
    Q/Esc/window close exits after an active camera/save operation completes.
 
+Use `--preview-mode fast` or X (verified ↔ fast) for more responsive framing.
+Fast LIVE displays RGB lores and samples its histogram and statistics about five
+times per second. It shares the main field of view, so zoom, ROI and rotation
+retain their native coordinates. P or Space/Enter in fast LIVE first opens a
+verified main reference. Approve with Enter, Space or P to run the requested
+capture, or return to LIVE with L. The original verified capture and full main
+analysis also apply to `--once`.
+
 `--save-reference` writes a matching `-reference.png` when a comparison frame
 exists: full main pixels without overlays. JSON records its name, SHA-256, sensor
 timestamp and comparison region for later inspection.
@@ -49,6 +62,7 @@ and histogram after a control change.
 
 | Key | Action | Startup option |
 |---|---|---|
+| X | Toggle the LIVE preview stream | `--preview-mode {verified,fast}`, default verified |
 | R | Rotate 90° clockwise, returning after four presses | `--rotate {0,90,180,270}`, default 0 |
 | T | Toggle analysis rows and actual window height | `--analysis {show,hide}`, default hide |
 | ? | Toggle extended key guide | `--show-keys`, initially closed |

@@ -309,6 +309,13 @@ class FullFake(FakeCamera):
         r.make_array=lambda name: np.full((20,20,3),min(254,round(r.md['ExposureTime']/8)),np.uint8)
         return r
 
+def fake_picamera2(camera):
+    def factory(index):
+        return camera
+    factory.global_camera_info = lambda: [{'Num': 0, 'Model': 'imx708'}]
+    return factory
+
+
 class Lifecycle(unittest.TestCase):
     def test_interrupt_during_close_is_deferred_and_exit_recorded(self):
         import types
@@ -317,7 +324,7 @@ class Lifecycle(unittest.TestCase):
             p.signal.getsignal(p.signal.SIGINT)(p.signal.SIGINT,None)
             camera.closed=True
         camera.close=close
-        modules={'picamera2':types.SimpleNamespace(Picamera2=lambda i:camera),
+        modules={'picamera2':types.SimpleNamespace(Picamera2=fake_picamera2(camera)),
                  'libcamera':types.SimpleNamespace(ColorSpace=types.SimpleNamespace(Sycc=lambda:'SYCC'))}
         with tempfile.TemporaryDirectory() as td,patch.dict(sys.modules,modules):
             argv=['autoexp','--width','20','--height','20','--roi-width','20','--roi-height','20',
@@ -335,7 +342,7 @@ class Lifecycle(unittest.TestCase):
     def test_full_fake_run_and_cleanup(self):
         import types
         camera=FullFake()
-        modules={'picamera2':types.SimpleNamespace(Picamera2=lambda i:camera),
+        modules={'picamera2':types.SimpleNamespace(Picamera2=fake_picamera2(camera)),
                  'libcamera':types.SimpleNamespace(ColorSpace=types.SimpleNamespace(Sycc=lambda:'SYCC'))}
         with tempfile.TemporaryDirectory() as td,patch.dict(sys.modules,modules):
             argv=['autoexp','--width','20','--height','20','--roi-width','20','--roi-height','20',
@@ -357,7 +364,7 @@ class Lifecycle(unittest.TestCase):
     def test_configure_failure_closes(self):
         import types
         camera=FullFake();camera.configure=lambda c:(_ for _ in ()).throw(RuntimeError('configure failure'))
-        modules={'picamera2':types.SimpleNamespace(Picamera2=lambda i:camera),
+        modules={'picamera2':types.SimpleNamespace(Picamera2=fake_picamera2(camera)),
                  'libcamera':types.SimpleNamespace(ColorSpace=types.SimpleNamespace(Sycc=lambda:'SYCC'))}
         with patch.dict(sys.modules,modules),patch.object(sys,'argv',['autoexp']),contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(p.main(),1)

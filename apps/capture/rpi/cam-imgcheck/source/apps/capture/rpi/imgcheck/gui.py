@@ -10,11 +10,12 @@ import cv2
 import numpy as np
 from camera_shared.camera_preview import crop_image, rotate_image
 from . import ISP_NAMES, VERSION
+from .regions import stream_rect
 from .review import analyze, set_isp
 
 TITLE = f'cam-imgcheck {VERSION}'
 KEY_GUIDE = (
-    'Space / Enter   Capture still      S   Save reviewed still      P   Capture + save      L   Live      Q / Esc   Quit',
+    'Space / Enter   Capture still      S   Save reviewed still      P   Capture + save      L   Live      X   LIVE mode      Q / Esc   Quit',
     'R   Rotate 90 CW      U   ROI source      V   ROI zoom      O   Reset ROI/view      B   Full field',
     'T   Analysis text      H   Histogram      J   Channels      D   Background      Y   Corner      7 / 8   Opacity',
     '+ / -   Exposure      E   Exact exposure      1 / 2   Gain      G   Exact gain      0   AE      K   Lock EXP/AG/WB',
@@ -108,7 +109,8 @@ def render(shot, region, roi_view, hist, metrics, status, args, *, mode='REVIEW'
     mapping = ViewMap(xywh,width,height,args.rotate)
     # Resize the native crop and its border together, then turn only the display copy.
     scaled_w,scaled_h = (height,width) if portrait_turn else (width,height)
-    display = cv2.resize(crop_image(shot.image,xywh),(scaled_w,scaled_h),
+    display = cv2.resize(crop_image(shot.image,stream_rect(xywh,region.size,shot.image.shape)),
+                         (scaled_w,scaled_h),
                          interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_NEAREST)
     if region.source != 'fov':
         x,y,rw,rh = region.xywh
@@ -133,11 +135,14 @@ def render(shot, region, roi_view, hist, metrics, status, args, *, mode='REVIEW'
     comparison=record.get('wysiwyg',{})
     if comparison.get('result')=='deviation':
         status=(status+'   WYSIWYG deviation').strip()
+    label = mode
+    if mode == 'LIVE':
+        label += f' {args.preview_mode.upper()}'
     lines=[
-        f'{mode}   {camera["model"]} #{camera["num"]}     EXP us  {exposure}     AG  {gain}     req / actual',
+        f'{label}   {camera["model"]} #{camera["num"]}     EXP us  {exposure}     AG  {gain}     req / actual',
         f'{status or "READY"}     {args.rotate} deg CW     ? keys',
     ]
-    if args.analysis=='show':
+    if args.analysis=='show' and metrics is not None:
         wb=record['white_balance']
         focus=record['af']
         target = (f'{shot.saved_area.source} {shot.saved_area.xywh}'
@@ -167,7 +172,7 @@ def render(shot, region, roi_view, hist, metrics, status, args, *, mode='REVIEW'
     if args.show_keys:
         lines.extend(KEY_GUIDE)
     hist_mode = 'RGB+GRAY' if hist is True else hist
-    if hist_mode and hist_mode!='off':
+    if metrics is not None and hist_mode and hist_mode!='off':
         histogram(display,metrics,hist_mode,args.hist_background,args.hist_opacity,args.hist_position)
     return with_footer(display,lines), mapping
 
@@ -271,9 +276,10 @@ def run_gui(session):
     roi_view=args.view=='roi'
     shown=mapping=anchor=mouse_rect=None
     pending=None
+    reference_action=None
     queued=deque()
     action=None
-    status=f'Waiting for verified main: requested EXP {session.cap.manual_us} us, AG {session.cap.fixed_gain}'
+    status='Waiting for camera frame'
     dirty=True
     error_notice=''
     request_label=f'EXP us  {session.cap.manual_us or "auto"} / ...     AG  {session.cap.fixed_gain or "auto"} / ...'
@@ -304,7 +310,7 @@ def run_gui(session):
         nonlocal pending,action,started
         session.presentation.update(rotate=args.rotate,analysis=args.analysis,view='roi' if roi_view else 'fov',hist_visible=hist!='off',hist_mode=channels,
             hist_background=args.hist_background,hist_opacity=args.hist_opacity,hist_position=args.hist_position,
-            isp_selected=isp)
+            isp_selected=isp,preview_mode=args.preview_mode)
         started=perf_counter_ns()
         action=kind
         pending=pool.submit(fn,*params)
@@ -321,7 +327,7 @@ def run_gui(session):
                 if pending is not None and pending.done():
                     try:
                         result=pending.result()
-                        if action in ('preview','tune','still','new-save'):
+                        if action in ('preview','tune','reference','still','new-save'):
                             if action=='preview' and (queued or stopping or editor):
                                 skipped+=1
                             else:
@@ -330,7 +336,10 @@ def run_gui(session):
                                 metrics=shown.metrics
                                 if action=='still':
                                     mode='REVIEW'
-                                status='READY'
+                                elif action=='new-save' and mode=='REFERENCE':
+                                    mode='LIVE'
+                                status=('Verified main reference: Enter / Space / P approves, L cancels'
+                                        if action=='reference' else 'READY')
                                 exp=result.camera_record['exposure']
                                 request_label=f'EXP us  {exp["requested_us"] or "auto"} / ...     AG  {exp["requested_analogue_gain"] or "auto"} / ...'
                                 if action!='preview':
@@ -346,6 +355,8 @@ def run_gui(session):
                         print(status,flush=True)
                         if action in ('preview','tune'):
                             mode='REVIEW'
+                        elif action=='reference':
+                            mode='LIVE'
                         # A failed comparison/capture cannot publish the previous still as new.
                     pending=None
                     dirty=True
@@ -370,7 +381,8 @@ def run_gui(session):
                         blank=np.zeros((max(1,round(h*scale)),max(1,round(w*scale)),3),np.uint8)
                         camera=session.cap.camera
                         message='Waiting for verified control update' if waiting else (error_notice or status)
-                        canvas=with_footer(blank,[f'{mode}   {camera["model"]} #{camera["num"]}     {request_label}',message])
+                        label=f'LIVE {args.preview_mode.upper()}' if mode=='LIVE' else mode
+                        canvas=with_footer(blank,[f'{label}   {camera["model"]} #{camera["num"]}     {request_label}',message])
                         mapping=None
                     if editor:
                         prompt=('White balance: A auto | K lock displayed R,B | R enter R,B | Esc return'
@@ -388,7 +400,8 @@ def run_gui(session):
                     fps=1e9/(rendered-previous_display) if previous_display is not None else None
                     previous_display=rendered
                     session.preview_timing=dict(shown.timing,display_ns=display_ns,gui_event_ns=now-t,
-                        cycle_ns=now-started,display_fps=fps,discarded_completed=skipped)
+                        cycle_ns=now-started,display_fps=fps,discarded_completed=skipped,
+                        preview_stream=shown.camera_record.get('pixel_source','main'))
                 elif fresh in ('still','new-save'):
                     shown.timing.update(display_ns=display_ns,gui_event_ns=now-t,cycle_ns=now-started)
                     print('still timing_ns',json.dumps(shown.timing),flush=True)
@@ -397,7 +410,7 @@ def run_gui(session):
                         dirty=True
                         submit('save',session.save,shown,args.rotate)
                 # Open numeric entry immediately even while one preview request drains.
-                if not editor and shown is not None and not queued and (pending is None or action=='preview') and code>=0:
+                if mode!='REFERENCE' and not editor and shown is not None and not queued and (pending is None or action=='preview') and code>=0:
                     shortcut=chr(code & 255).lower()
                     if shortcut in ('e','g','w'):
                         editor={'e':'EXP (us)','g':'AG','w':'menu'}[shortcut]
@@ -484,6 +497,8 @@ def run_gui(session):
                 if queued:
                     key,payload=queued.popleft()
                     try:
+                        if mode=='REFERENCE' and key not in ('l',' ','\r','\n','p'):
+                            continue
                         if key in ('u','o','b','mouse'):
                             if key=='mouse':
                                 regions.draw(payload)
@@ -497,7 +512,8 @@ def run_gui(session):
                             if regions.active.source=='fov':
                                 roi_view=False
                             if shown:
-                                metrics=analyze(shown.image,regions.active,args.low,args.high)
+                                metrics=(None if shown.camera_record.get('pixel_source')=='lores'
+                                         else analyze(shown.image,regions.active,args.low,args.high))
                             if session.cap.af_supported:
                                 submit('region',session.apply_af_region)
                         elif key=='r':
@@ -510,8 +526,18 @@ def run_gui(session):
                         elif key=='l':
                             mode='LIVE'
                             shown=mapping=None
-                            previous_display=None
-                            status='Acquiring verified LIVE frame'
+                            previous_display=fps=None
+                            status='Waiting for LIVE frame'
+                            error_notice=''
+                        elif key=='x':
+                            args.preview_mode='fast' if args.preview_mode=='verified' else 'verified'
+                            if mode=='LIVE':
+                                shown=mapping=None
+                                previous_display=fps=None
+                                status='Waiting for LIVE frame'
+                                error_notice=''
+                            else:
+                                status=f'LIVE preview set to {args.preview_mode.upper()}'
                         elif key=='v':
                             if regions.active.source=='fov':
                                 raise ValueError('ROI view requires an active ROI')
@@ -528,12 +554,21 @@ def run_gui(session):
                         elif key in ('7','8'):
                             args.hist_opacity=max(0,min(100,args.hist_opacity+(5 if key=='8' else -5)))
                         elif key in (' ','\r','\n','p'):
-                            if payload is None and mode=='LIVE':
-                                raise ValueError('Wait for a verified displayed frame before capture')
+                            if payload is None and mode in ('LIVE','REFERENCE'):
+                                raise ValueError('Wait until the camera frame is displayed')
                             if payload is not shown:
                                 raise ValueError('Displayed reference changed; approve the current frame again')
-                            submit('new-save' if key=='p' else 'still',session.take,payload)
-                            status='Waiting for verified still'
+                            kind='new-save' if key=='p' else 'still'
+                            if mode=='LIVE' and args.preview_mode=='fast':
+                                reference_action=kind
+                                mode='REFERENCE'
+                                shown=mapping=None
+                                previous_display=fps=None
+                                submit('reference',session.preview)
+                                status='Acquiring verified main reference'
+                            else:
+                                submit(reference_action if mode=='REFERENCE' else kind,session.take,payload)
+                                status='Waiting for verified still'
                             error_notice=''
                         elif key=='s':
                             if mode != 'REVIEW':
@@ -581,7 +616,7 @@ def run_gui(session):
                         status=error_notice
                     dirty=True
                 elif mode=='LIVE' and not editor:
-                    submit('preview',session.preview)
+                    submit('preview',session.fast_preview if args.preview_mode=='fast' else session.preview)
     finally:
         try:
             cv2.destroyWindow(TITLE)

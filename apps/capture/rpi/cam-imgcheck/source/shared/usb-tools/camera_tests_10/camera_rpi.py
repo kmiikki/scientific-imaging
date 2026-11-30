@@ -7,6 +7,7 @@ ordinary Ubuntu/Windows machines where Picamera2 is not installed.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 
@@ -24,13 +25,24 @@ def _picamera2_class():
     return Picamera2
 
 
-def discover_cameras() -> list[dict[str, Any]]:
-    """Return Picamera2 global camera information without starting a stream."""
+def is_usb_camera(camera_id: str | None) -> bool:
+    """Identify USB topology in a libcamera camera ID (including UVC IDs)."""
+    return any(re.fullmatch(r"usb(?:[0-9]+|[@:-].*)?|uvcvideo", part)
+               for part in str(camera_id or "").lower().split("/"))
+
+
+def discover_cameras(*, index=None, device=None) -> list[dict[str, Any]]:
+    """Return CSI cameras without starting a stream, keeping Picamera2 Num."""
 
     Picamera2 = _picamera2_class()
     result: list[dict[str, Any]] = []
     for info in Picamera2.global_camera_info():
         if not isinstance(info, dict):
+            continue
+        camera_id, number = info.get("Id"), info.get("Num")
+        if is_usb_camera(camera_id):
+            if (index is not None and number == index) or (device is not None and camera_id == device):
+                raise ValueError(f"Camera index {number} ({camera_id}) is a USB/UVC camera; a CSI camera is required")
             continue
         model = str(info.get("Model") or "").strip().lower()
         if not model:
@@ -40,13 +52,25 @@ def discover_cameras() -> list[dict[str, Any]]:
                 "key": model,
                 "name": model,
                 "model": model,
-                "num": info.get("Num"),
-                "id": info.get("Id"),
+                "num": number,
+                "id": camera_id,
                 "location": info.get("Location"),
                 "rotation": info.get("Rotation"),
             }
         )
     return result
+
+
+def select_camera_index(index: int | None) -> int:
+    """Select the first CSI camera by default, or validate a reported index."""
+    cameras = discover_cameras(index=index)
+    if not cameras:
+        raise ValueError("No supported CSI camera detected")
+    if index is None:
+        return cameras[0]["num"]
+    if any(camera["num"] == index for camera in cameras):
+        return index
+    raise ValueError(f"No supported CSI camera at Picamera2 index {index}")
 
 
 def get_capabilities(camera: dict[str, Any]) -> dict[str, Any]:

@@ -133,9 +133,15 @@ class Tests(unittest.TestCase):
         self.assertIsNotNone(Regions((128,96),camera_id='a',camera_crop=(4,4,128,96)).json)
 
     def test_camera_selection_and_modes(self):
-        with self.assertRaises(ValueError):
-            app.select_camera(old.CAMERAS,app.arguments([]))
-        self.assertEqual(app.select_camera(old.CAMERAS,app.arguments(['-i']),lambda _:'2')['num'],3)
+        for flags in ([], ['-i']):
+            with self.assertRaisesRegex(ValueError, 'non-interactive'):
+                app.select_camera(old.CAMERAS, app.arguments(flags), lambda _: self.fail('unexpected prompt'))
+        with patch.object(sys.stdin, 'isatty', return_value=True), patch.object(sys.stdout, 'isatty', return_value=True):
+            for flags in ([], ['-i']):
+                replies = iter(('9', '2'))
+                self.assertEqual(app.select_camera(old.CAMERAS, app.arguments(flags), lambda _: next(replies))['num'], 3)
+            self.assertEqual(app.select_camera(old.CAMERAS[:1], app.arguments([]),
+                                               lambda _: self.fail('unexpected prompt'))['num'], 7)
         self.assertEqual(app.select_camera(old.CAMERAS[::-1],app.arguments(['--camera','7']))['id'],'camera-A')
         with self.assertRaises(ValueError):
             app.select_camera(old.CAMERAS,app.arguments(['--camera-id','missing']))
@@ -145,6 +151,132 @@ class Tests(unittest.TestCase):
         self.assertTrue(fake.closed)
         self.assertFalse(fake.started)
         self.session(lambda s:self.assertEqual(s.regions.size,(64,48)),'--sensor-mode','0')
+
+    def test_usb_filtered_before_listing_and_opening(self):
+        from rpi_still.rpi_still_deps import roi_camera as rc
+        c920 = {'Num': 1, 'Id': '/base/axi/pcie@1000120000/rp1/usb@300000-1:1.0-046d:082d',
+                'Model': 'HD Pro Webcam C920', 'Location': 2}
+        elp = {'Num': 0, 'Id': '/sys/devices/platform/usb2/2-1:1.0-32e4:5234',
+               'Model': 'USB Camera', 'Location': 2}
+        csi = {'Num': 4, 'Id': '/base/axi/i2c@88000/imx708@1a', 'Model': 'imx708', 'Location': 2}
+        available = [elp, c920, csi]
+        cls = SimpleNamespace(global_camera_info=lambda: available)
+        with patch.object(rc.camera_rpi, '_picamera2_class', return_value=cls):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                app.run(app.arguments(['--list-cameras']), factory=lambda _: self.fail('opened during listing'))
+            self.assertIn('index=4 model=imx708', out.getvalue())
+            self.assertNotIn('C920', out.getvalue())
+            self.assertNotIn('32e4', out.getvalue())
+            fake = old.FakeCamera()
+            opened = []
+            app.run(app.arguments(['--list-modes']), factory=lambda index: opened.append(index) or fake)
+            self.assertEqual(opened, [4])
+            for selector in (['--camera', '1'], ['--camera-id', elp['Id']]):
+                with self.assertRaisesRegex(ValueError, 'USB/UVC camera'):
+                    app.run(app.arguments([*selector, '--list-modes']), factory=lambda _: self.fail('opened USB'))
+            available.pop()
+            for flags in (['--list-cameras'], ['--list-modes']):
+                with self.assertRaisesRegex((ValueError, RuntimeError), '(?i)no supported CSI camera'):
+                    app.run(app.arguments(flags), factory=lambda _: self.fail('opened USB'))
+
+    def test_fast_preview_cadence_geometry_and_settled_main(self):
+        from imgcheck import review
+        from imgcheck.regions import stream_rect
+        fake = old.FakeCamera()
+        def check(s):
+            before = len(fake.requests)
+            verify = s.cap.last_verification
+            timestamp = s.cap.last_timestamp
+            # Use a smaller actual stream in the synthetic tests.
+            s.cap.preview_resolution = (64, 48)
+            fake.config['lores']['size'] = (64, 48)
+            clock = [0]
+            s.regions.draw((13, 17, 27, 29))
+            with patch.object(review, 'perf_counter_ns', side_effect=lambda: clock[0]):
+                a = s.fast_preview()
+                clock[0] = 50_000_000
+                b = s.fast_preview()
+                clock[0] = 200_000_000
+                c = s.fast_preview()
+                s.regions.draw((17, 21, 21, 24))
+                d = s.fast_preview()
+            self.assertIs(a.metrics, b.metrics)
+            self.assertIsNot(b.metrics, c.metrics)
+            self.assertIsNot(c.metrics, d.metrics)
+            self.assertEqual([shot.timing['histogram_updated'] for shot in (a,b,c,d)], [True,False,True,True])
+            self.assertEqual((len(fake.requests)-before, b.image.shape), (4, (48,64,3)))
+            self.assertFalse(a.image.flags.writeable)
+            self.assertEqual(stream_rect(a.region.xywh, a.region.size, a.image.shape), (6,8,14,15))
+            self.assertEqual(a.metrics['pixels'], 14*15)
+            _, mapping = render(a, a.region, True, False, a.metrics, '', s.args, mode='LIVE')
+            self.assertEqual(mapping.xywh, (13,17,27,29))
+            self.assertEqual(mapping.rotation, 90)
+            self.assertEqual(mapping.drag((0,0), (mapping.width-1,mapping.height-1)), a.region.xywh)
+            self.assertIs(verify, s.cap.last_verification)
+            self.assertEqual(timestamp, s.cap.last_timestamp)
+            self.assertTrue(all(req.released for req in fake.requests))
+            with self.assertRaisesRegex(ValueError, 'verified main reference'):
+                s.take(a)
+            self.assertEqual(len(fake.requests), before+4)
+            for acquire in (s.preview, s.take):
+                start = len(fake.requests)
+                main = acquire()
+                self.assertEqual(main.camera_record['pixel_source'], 'main')
+                self.assertEqual(main.image.shape, (96,128,3))
+                self.assertGreaterEqual(len(fake.requests)-start, 6)
+                checks = main.camera_record['verification']['checks']
+                self.assertTrue(next(c['passed'] for c in checks if c['name']=='ExposureStartAfterControls'))
+                self.assertEqual(main.camera_record['verification']['consecutive_matches'], 3)
+        self.session(check, '--preview-mode', 'fast', '--rotate', '90', fake=fake)
+
+    def test_fast_request_released_when_array_copy_fails(self):
+        def check(s):
+            fake = s.cap.picam.real
+            with patch.object(PatternRequest, 'make_array', side_effect=ValueError('broken lores')):
+                with self.assertRaisesRegex(ValueError, 'broken lores'):
+                    s.fast_preview()
+            self.assertTrue(fake.requests[-1].released)
+            fake.wait_error = True
+            with self.assertRaises(TimeoutError):
+                s.fast_preview()
+            fake.cancel_all_and_flush.assert_called_once()
+            fake.wait_error = False
+        self.session(check, '--preview-mode', 'fast')
+
+    def test_fast_gui_waits_for_displayed_main_approval(self):
+        import imgcheck.gui as ui
+        def check(s):
+            displayed = [None]
+            phase = iter((('LIVE','lores','x'), ('LIVE','main','x'), ('LIVE','lores','p'),
+                          ('REFERENCE','main',''), ('REFERENCE','main',' ')))
+            step = next(phase)
+            deadline = time.monotonic()+5
+            def observe(shot, *params, **kwargs):
+                displayed[0] = (kwargs['mode'], shot.camera_record.get('pixel_source'))
+                return render(shot, *params, **kwargs)
+            def key(_):
+                nonlocal step
+                time.sleep(.002)
+                self.assertLess(time.monotonic(), deadline, str(displayed[0]))
+                if step and displayed[0] == step[:2]:
+                    self.assertIsNone(s.last)
+                    pressed = step[2]
+                    step = next(phase, None)
+                    return ord(pressed) if pressed else -1
+                if step is None and (s.args.output_dir/'img-0001.json').exists():
+                    return ord('q')
+                return -1
+            with patch.object(ui,'render',side_effect=observe), patch.object(cv2,'namedWindow'), \
+                    patch.object(cv2,'setMouseCallback'), patch.object(cv2,'imshow'), \
+                    patch.object(cv2,'getWindowProperty',return_value=1), \
+                    patch.object(cv2,'waitKey',side_effect=key), patch.object(cv2,'destroyWindow'):
+                ui.run_gui(s)
+            metadata = json.loads((s.args.output_dir/'img-0001.json').read_text())
+            self.assertEqual(metadata['camera']['wysiwyg']['reference_stream'], 'main')
+            self.assertTrue((s.args.output_dir/'img-0001-reference.png').is_file())
+            self.assertEqual(s.last.camera_record['pixel_source'], 'main')
+        self.session(check, '--preview-mode','fast','--save-reference','--number','1','--no-datetime')
 
     def test_controls_confirmed_fresh_and_cached(self):
         def check(s):
@@ -528,7 +660,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
             self.assertEqual(pair['sensor_timestamp_ns'],row['reference_sensor_ns'])
             self.assertLess(row['reference_sensor_ns'],row['still_sensor_ns'])
             meta=json.loads((case/row['metadata']).read_text())
-            self.assertEqual(meta['version'],'0.1.3')
+            self.assertEqual(meta['version'],'0.1.4')
             gap = row['still_sensor_ns'] - row['reference_sensor_ns']
             self.assertEqual(row['sensor_delta_ns'], gap)
             self.assertEqual(meta['camera']['wysiwyg']['sensor_delta_ns'], gap)

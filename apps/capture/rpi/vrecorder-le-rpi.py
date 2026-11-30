@@ -258,10 +258,11 @@ def command(recorder, preview, line, duration):
 
 
 def run(args, *, cameras=None, factory=None, preview_factory=Preview):
-    cameras = still.rc.camera_rpi.discover_cameras() if cameras is None else cameras
+    cameras = still.rc.camera_rpi.discover_cameras(index=args.camera, device=args.device) if cameras is None else cameras
     if args.list_cameras:
         still.rc._print_cameras(cameras); return 0
-    if args.interactive and args.camera is None and args.camera_number is None and args.device is None:
+    if (args.interactive and len(cameras) > 1 and args.camera is None
+            and args.camera_number is None and args.device is None):
         for i, entry in enumerate(cameras, 1): print(f'{i}: {entry["name"]} index={entry["num"]}')
         args.camera_number = int(input('Camera list entry: '))
     camera = still.rc._select_camera(cameras, index=args.camera, device=args.device,

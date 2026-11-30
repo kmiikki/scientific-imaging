@@ -496,6 +496,13 @@ class FocusApp:
         self.controls = controls
         self.args = args
         json_path = find_roi_json(args.roi_file)  # validate explicit path before acquiring camera
+        directory = Path(__file__).resolve().parent
+        helpers = directory / "rpi_preview"
+        if not (helpers / "camera_rpi.py").is_file():
+            helpers = directory.parent.parent.parent / "shared/usb-tools/camera_tests_10"
+        sys.path.insert(0, str(helpers))
+        from camera_rpi import select_camera_index
+        args.camera = select_camera_index(args.camera)
         self.picam = Picamera2(args.camera)
         config = self.picam.create_preview_configuration(
             main={"size": (args.width, args.height), "format": "RGB888"},
@@ -1078,7 +1085,7 @@ def self_test():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    p.add_argument("--camera", type=int, default=0)
+    p.add_argument("--camera", type=int, help="Picamera2 CSI index; default first CSI camera")
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
     p.add_argument("--roi", help="Normalized x,y,width,height, e.g. 0.25,0.25,0.5,0.5")

@@ -857,10 +857,12 @@ def parse_args(argv=None) -> argparse.Namespace:
 
 
 def _select_camera(cameras, *, index=None, device=None, camera_number=None):
+    if not cameras:
+        raise ROICameraError("no supported CSI camera detected")
     candidates = [c for c in cameras if (index is None or c["num"] == index)
                   and (device is None or c.get("id") == device)]
     if not candidates:
-        raise ROICameraError("no detected Raspberry Pi camera matches the selection")
+        raise ROICameraError("no detected CSI camera matches the selection")
     if camera_number is not None:
         if camera_number > len(candidates):
             raise ROICameraError("--camera-number is outside the detected camera list")
@@ -876,6 +878,8 @@ def _select_camera(cameras, *, index=None, device=None, camera_number=None):
 
 
 def _print_cameras(cameras):
+    if not cameras:
+        raise ROICameraError("no supported CSI camera detected")
     for entry, camera in enumerate(cameras, 1):
         print(f"{entry}: index={camera['num']} model={camera['model']} id={camera.get('id')}")
 
@@ -886,8 +890,13 @@ def _choose_mode(modes, index=None):
     if index is not None:
         if index >= len(modes):
             raise ROICameraError("--sensor-mode is outside the reported mode list")
+        if not modes[index].get("size"):
+            raise ROICameraError("selected sensor mode has no reported dimensions")
         return modes[index]
-    return max(modes, key=lambda m: (m["size"][0] * m["size"][1], m.get("bit_depth", 0)))
+    available = [mode for mode in modes if mode.get("size")]
+    if not available:
+        raise ROICameraError("camera did not report sensor mode dimensions")
+    return max(available, key=lambda m: (m["size"][0] * m["size"][1], m.get("bit_depth", 0)))
 
 
 def _bounds(controls, name):
@@ -1696,7 +1705,7 @@ def main(argv=None) -> int:
                 print("Cancelled before opening camera.")
                 return 0
             overwrite = args.force or existing
-        cameras = camera_rpi.discover_cameras()
+        cameras = camera_rpi.discover_cameras(index=args.camera, device=args.device)
         if args.list_cameras:
             _print_cameras(cameras)
             return 0 if cameras else 2

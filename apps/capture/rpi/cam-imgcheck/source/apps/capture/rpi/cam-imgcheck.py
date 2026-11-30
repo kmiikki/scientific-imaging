@@ -21,9 +21,9 @@ def arguments(argv=None):
     p = argparse.ArgumentParser(description=__doc__,formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     p.add_argument('--version',action='version',version=f'cam-imgcheck.py {VERSION}')
     p.add_argument('--list-cameras',action='store_true',help='list detected CSI cameras and exit')
-    p.add_argument('-i','--interactive',action='store_true',help='prompt to select among matching cameras')
+    p.add_argument('-i','--interactive',action='store_true',help='enable the selection menu on a terminal (also opened automatically for multiple CSI cameras)')
     g=p.add_mutually_exclusive_group()
-    g.add_argument('--camera',type=int,help='nonnegative reported Picamera2 index; auto-select only a single matching camera')
+    g.add_argument('--camera',type=int,help='nonnegative reported Picamera2 CSI index')
     g.add_argument('--camera-id',help='exact Picamera2 Id')
     p.add_argument('-c','--config',help='explicit rpicam.json file; otherwise inherit from working directory and parents')
     p.add_argument('--list-modes',action='store_true',help='list selected camera sensor modes and exit')
@@ -74,6 +74,8 @@ def arguments(argv=None):
     g=p.add_mutually_exclusive_group()
     g.add_argument('--start-mode',choices=('live','review'),default='live',help='initial GUI operating mode')
     g.add_argument('--no-live',action='store_const',const='review',dest='start_mode',help='alias for --start-mode review')
+    p.add_argument('--preview-mode',choices=('verified','fast'),default='verified',
+                   help='LIVE stream: settled main frames or lores with a separate histogram cadence (GUI X)')
     p.add_argument('--ev-step',type=float,default=1/3,help='EXP and AG keyboard step in EV, >0 and <=3')
     p.add_argument('--aperture',type=float,metavar='F',help='positive finite user-reported f-number (metadata only)')
     p.add_argument('--once',action='store_true',help='headless: capture and save one verified still')
@@ -129,14 +131,16 @@ def arguments(argv=None):
 
 
 def select_camera(cameras,args,ask=input):
+    if not cameras:
+        raise ValueError('No supported CSI camera detected')
     candidates=[c for c in cameras if (args.camera is None or c['num']==args.camera)
                 and (args.camera_id is None or c.get('id')==args.camera_id)]
     if not candidates:
         raise ValueError('No matching CSI camera')
     if len(candidates)==1:
         return candidates[0]
-    if not args.interactive:
-        raise ValueError('Multiple cameras match; specify --camera, --camera-id or -i')
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise ValueError('Multiple CSI cameras detected; specify --camera or --camera-id for non-interactive use')
     for i,c in enumerate(candidates,1):
         print(f'{i}. {c["model"]}  index={c["num"]}  Id={c["id"]}')
     while True:
@@ -150,7 +154,8 @@ def run(args, *, cameras=None, factory=None, gui=None):
     from imgcheck.regions import Regions, scaler_crop
     from imgcheck.review import Session, set_isp
     from imgcheck.gui import run_gui
-    cameras=rc.camera_rpi.discover_cameras() if cameras is None else cameras
+    if cameras is None:
+        cameras=rc.camera_rpi.discover_cameras(index=args.camera, device=args.camera_id)
     if args.list_cameras:
         rc._print_cameras(cameras)
         return

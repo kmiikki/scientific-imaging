@@ -17,7 +17,7 @@ from camera_shared.camera_preview import crop_image, rotate_image
 from camera_shared.exposure_stats import ChannelRule, analyze_roi
 from capture_common.files import atomic_bytes, json_bytes
 from .photometry import compare
-from .regions import Region, scaler_crop
+from .regions import Region, scaler_crop, stream_rect
 
 focus_path = (ROOT/'roi-sharpness-rpi.py' if INSTALLED_ROOT else
               ROOT/'apps/calibration/focus/roi-sharpness-rpi.py')
@@ -99,6 +99,9 @@ class Session:
     def __init__(self, cap, regions, args):
         self.cap, self.regions, self.args = cap, regions, args
         self.last = None
+        self.fast_metrics = None
+        self.fast_analysis_ns = None
+        self.fast_region = None
         self.number = args.number
         self.isp = {}
         self.presentation=dict(start_mode='headless' if args.once else args.start_mode,
@@ -140,7 +143,39 @@ class Session:
         """Return an owned display source without changing the accepted still."""
         return self._acquire(False, companion)
 
+    def fast_preview(self):
+        start = perf_counter_ns()
+        full, md = self.cap.read_lores()
+        received = datetime.now().astimezone()
+        acquired = perf_counter_ns()
+        if scaler_crop(md) != self.crop:
+            raise ValueError('Sensor FOV changed; reopen session to validate ROI')
+        full.setflags(write=False)
+        region = self.regions.active
+        # The image advances on each request. Reuse the latest lores analysis
+        # between samples, and refresh immediately when the ROI changes.
+        refresh = (self.fast_analysis_ns is None or self.fast_region != region
+                   or acquired - self.fast_analysis_ns >= 200_000_000)
+        if refresh:
+            patch = crop_image(full, stream_rect(region.xywh, region.size, full.shape))
+            metrics = analyze_patch(patch, self.args.low, self.args.high)
+            metrics['fov_bw_mean'] = (metrics['bw_mean'] if region.source == 'fov' else
+                                      cv2.mean(cv2.cvtColor(full, cv2.COLOR_BGR2GRAY))[0])
+            self.fast_region, self.fast_metrics, self.fast_analysis_ns = region, metrics, acquired
+        cap = self.cap
+        record = dict(camera=cap.camera, frame_metadata=md, frame_role='live', pixel_source='lores',
+                      exposure=dict(requested_us=cap.manual_us, requested_analogue_gain=cap.expected_gain),
+                      af=cap.focus_state.copy(), white_balance=cap.wb_state.copy(),
+                      sensor_mode=cap.sensor_mode, af_window=self.af_window.copy(),
+                      isp_requested=self.isp.copy())
+        end = perf_counter_ns()
+        timing = dict(acquisition_ns=acquired-start, analysis_ns=end-acquired if refresh else 0,
+                      capture_analysis_ns=end-start, histogram_updated=refresh)
+        return Shot(full, region, region, received, record, self.fast_metrics, timing)
+
     def take(self, reference=None):
+        if reference is not None and reference.camera_record.get('pixel_source') != 'main':
+            raise ValueError('Approve a verified main reference before comparing stills')
         shot = self._acquire(True)
         if reference is not None:
             rect = shot.region.xywh

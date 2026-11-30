@@ -41,7 +41,7 @@ class Integration(unittest.TestCase):
   with patch.dict(os.environ,{},clear=False),patch('sys.argv',['focus']),patch.object(focus,'FocusApp') as app:
    focus.main()
   args=app.call_args.args[0]
-  self.assertEqual((args.camera,args.width,args.height,args.samples,args.settle_s,args.settle_frames),(0,1280,720,3,.12,2))
+  self.assertEqual((args.camera,args.width,args.height,args.samples,args.settle_s,args.settle_frames),(None,1280,720,3,.12,2))
   self.assertEqual((args.coarse_points,args.fine_points,args.precision_points),(21,11,11));self.assertFalse(args.hysteresis);self.assertTrue(args.disable_isp_sharpening)
  def test_focus_camera_and_csv_path(self):
   with patch.dict(os.environ,{},clear=False),patch('sys.argv',['focus','--camera','1','--csv','results/focus.csv']),patch.object(focus,'FocusApp') as app:

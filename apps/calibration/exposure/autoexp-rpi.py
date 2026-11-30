@@ -350,7 +350,7 @@ def parse_args() -> argparse.Namespace:
         version=f"%(prog)s {VERSION}",
     )
 
-    parser.add_argument('--camera', type=int, default=0)
+    parser.add_argument('--camera', type=int, help="Picamera2 CSI index; default first CSI camera")
     parser.add_argument('--sensor-mode', type=int, help='Index in Picamera2 sensor_modes')
     parser.add_argument('--roi-file', type=Path)
     parser.add_argument('--roi-relative', action='store_true')
@@ -1978,7 +1978,7 @@ def validate_args(args):
             raise ValueError(f'{name} must be finite and nonnegative')
     if not math.isfinite(args.control_timeout) or args.control_timeout <= args.settle:
         raise ValueError('--control-timeout must exceed --settle')
-    if args.settle_min_frames < 1 or args.camera < 0:
+    if args.settle_min_frames < 1 or (args.camera is not None and args.camera < 0):
         raise ValueError('Invalid frame count or camera index')
     if args.exposure is not None and (not math.isfinite(args.exposure) or args.exposure <= 0):
         raise ValueError('Exposure seed must be finite and positive')
@@ -2306,6 +2306,13 @@ def main():
         rules = validate_args(args)
         roi_file = find_roi_json(args.roi_file)
         from picamera2 import Picamera2
+        directory = Path(__file__).resolve().parent
+        helpers = directory / "rpi_preview"
+        if not (helpers / "camera_rpi.py").is_file():
+            helpers = directory.parent.parent.parent / "shared/usb-tools/camera_tests_10"
+        sys.path.insert(0, str(helpers))
+        from camera_rpi import select_camera_index
+        args.camera = select_camera_index(args.camera)
         camera = Picamera2(args.camera)
         backend = PiExposure(camera,args)
         prepared = backend.prepare()

@@ -49,7 +49,7 @@ def lens(text):
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--version',action='version',version='CamPreview RPi '+VERSION)
-    p.add_argument('-i','--interactive',action='store_true',help='always show camera chooser')
+    p.add_argument('-i','--interactive',action='store_true',help='show camera chooser when several CSI cameras match')
     p.add_argument('--camera',type=integer,help='Picamera2 index (not model or list position)')
     p.add_argument('-n','--camera-number',type=int,help='1-based detected list entry')
     p.add_argument('--device',help='Picamera2 camera Id')
@@ -155,7 +155,9 @@ def choose_camera(cameras,args):
     if args.interactive:
         filtered=[c for c in cameras if (args.camera is None or args.camera==c['num']) and (args.device is None or args.device==c.get('id'))]
         if not filtered:
-            raise ValueError('no matching camera')
+            raise ValueError('no supported CSI camera matches the selection')
+        if len(filtered)==1:
+            return filtered[0]
         if not sys.stdin.isatty():
             raise ValueError('camera chooser requires a terminal')
         rc._print_cameras(filtered)
@@ -271,7 +273,7 @@ def overlay(packet,view,camera,plan,roi_error=None):
 
 def run(args,*,factory=None,cameras=None,window_factory=PreviewWindow):
     run_started=time.monotonic()
-    cameras=rc.camera_rpi.discover_cameras() if cameras is None else cameras
+    cameras=rc.camera_rpi.discover_cameras(index=args.camera, device=args.device) if cameras is None else cameras
     if args.list_cameras:
         rc._print_cameras(cameras)
         return 0
