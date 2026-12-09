@@ -1,4 +1,7 @@
-# Raspberry Pi timelapse validation status
+# Raspberry Pi timelapse validation history
+
+The [Phase 2 acceptance report](../../../../docs/testing/PHASE_2_ACCEPTANCE.md) covers
+version 1.0.1. The observations below apply to the earlier 1.0 implementation.
 
 `tlcam-rpi.py` 1.0 uses Picamera2, the existing absolute `perf_counter`/busy-wait
 timing grid, the shared USB motion detector and scheduler, and same-request

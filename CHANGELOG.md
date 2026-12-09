@@ -1,5 +1,19 @@
 # Scientific Imaging changelog
 
+## 1.2.1 · Phase 2 · PENDING ACCEPTANCE
+
+- Raspberry Pi Timelapse 1.0.1 updates the live view during start confirmation.
+  A rate-limited lores preview stays in the same window across shots. P freezes
+  the display, O turns the picture off or back on, and ? lists the controls.
+  Captures continue with the display frozen, off or closed.
+- The capture scheduler waits on its absolute deadlines. Headless runs can
+  sleep until the next scheduled event. The normal terminal summary reports
+  saved, failed and missed shots. The managed timelapse payload includes the
+  same Inter fonts as Camera RPi. [User guide](apps/capture/rpi/rpi_timelapse/README.md)
+- [Phase 2 hardware results and pending laboratory checks](docs/testing/PHASE_2_ACCEPTANCE.md)
+  include the short IMX708 comparison. The cause of the earlier crpi08 reboot
+  remains open.
+
 ## 1.2.0 · Phase 1 · PENDING ACCEPTANCE
 
 The suite version follows the application installer's minor version. Individual

@@ -6,6 +6,15 @@ OpenCV difference detector. Camera-specific controls and request freshness use
 the existing RPi still-camera backend. The image and its metadata come from
 the same capture request.
 
+For an existing managed installation, run the focused update on the Pi from
+the release checkout. The installed command uses the hardware Python.
+
+```sh
+bash scripts/install/03-update.sh --app tlcam-rpi.py --plan
+sudo bash scripts/install/03-update.sh --app tlcam-rpi.py
+/opt/sci/bin-rpi/tlcam-rpi.py --version
+```
+
 Activate the hardware environment before starting an installed program:
 
 ```sh
@@ -46,29 +55,59 @@ timing and camera-value CSV files, and motion pairs are stored in the session
 directory. `--force` permits replacing numbered files in a non-timestamped
 directory; otherwise existing numbers are rejected.
 
-`--preview` shows the current FOV or ROI on the Pi's local display. Space/V
-switches ROI/FOV, F toggles fullscreen, R rotates, G toggles grayscale, I
-toggles inverse, T toggles text, and Q/Esc closes the preview only. `Ctrl+C`
-ends the session after the current image. Preview transforms are independent
-of saved images and motion detection. Preview text is drawn directly over the
-image by default (`--text-style overlay`); use `--text-style panel` for white
-text on a black background. `--no-text` and T hide the text in either style.
-The `preview.text_style` field in `tlcam-rpi.json` accepts the same values.
-The minimal HighGUI window omits its toolbar and status bar; image fitting
-preserves the complete FOV and its aspect ratio, adding black bars only when
-the window shape requires them. For SSH launch, use the current local display's
-`DISPLAY` and `XAUTHORITY` values and a local X session.
-The window closes when the session ends. A motion burst can exhaust
-`--max-frames` much sooner than the normal interval suggests. For a bounded
-live preview check, use `--duration` without `--max-frames` and allow enough
-time to observe ROI/FOV changes. The terminal prints a final preview diagnostic
-line with image-show and GUI-poll counts, thread identifiers, visibility and
-window geometry.
+## Align, start and stop
 
-The normal capture grid is based on absolute `perf_counter` targets after
-camera startup and the established wall-second busy-wait alignment. Camera
-request delivery, exposure, encoding and disk I/O can make a slot late or
-missed; the original grid never shifts to compensate. Detection reads are
-deferred near a scheduled capture. Picamera2 request latency and sensor frame
-period limit motion-observation cadence. `--interval` and
-`--motion-interval` must leave room for the estimated capture window.
+On the Pi desktop, start with `--preview` and omit `--auto-start` to aim and
+focus before starting the clock. The READY picture updates while the terminal
+waits. Press Enter in the picture window or accept the terminal prompt to
+start. Answer `n` in the terminal to leave without starting a session.
+`--auto-start` retains the unattended workflow. `--no-preview --auto-start`
+runs without a desktop. To display the window when launching over SSH, use
+the active desktop's display environment.
+
+| Key | Action |
+|---|---|
+| Enter | Begin the measurement while READY. |
+| ? | Show or hide the keyboard guide. |
+| P | Freeze the displayed frame. Press again to resume the live view. |
+| O | Turn the picture off in the open window. Press again to restore the live view. |
+| Space or V | Show the configured ROI or the full field of view. |
+| F | Toggle fullscreen. |
+| R, G, I | Rotate the view, toggle grayscale or toggle inversion. |
+| T | Toggle status text. |
+| Q or Esc | Close the preview for this session. Scheduled imaging continues. |
+| Ctrl+C in the terminal | Finish the current image, write the session summary and release the camera. |
+
+The window keeps its last image during capture. Pause, preview off, help and
+display transforms leave the capture schedule and saved pixels independent of
+the display. Configure measurement rotation and ROI before launching. Use
+`--preview-fps` (1–30, default 2) to set the upper limit on display updates.
+`--preview-width` selects the lores width, up to the capture width. The preview
+fits the window while preserving aspect ratio. The default `--text-style overlay`
+shows text directly over the image. Choose `--text-style panel` for text on a
+black background. Existing schema 1.0 camera and timelapse settings still apply.
+
+The READY view and expanded help below were captured from the timelapse
+window on Niobium using a synthetic focus chart.
+
+![READY view with the compact shortcut bar](../../../../docs/testing/phase2/timelapse-ready.png)
+
+![Paused preview with the expanded keyboard guide](../../../../docs/testing/phase2/timelapse-help.png)
+
+## Timing and diagnostics
+
+The scheduler aligns the start near a wall-clock second and uses absolute
+monotonic targets thereafter. `scheduled_s`, `capture_start_s` and
+`frame_received_s` in the images CSV describe different events. The frame JSONL
+contains the sensor timestamp from the accepted request. Motion observations
+yield to an imminent scheduled shot. Allow room for the capture budget when
+choosing the normal and motion intervals. Expired slots appear in the events
+file and in the final missed count.
+
+Normal output includes the active capture settings, saved filenames and a final
+count. Add `--verbose` for configuration sources and resolved controls.
+`--debug` also emits camera and preview diagnostics. A failed run can leave
+images with incomplete sidecars. Keep the directory, inspect the session JSON,
+frame JSONL and timing CSV, then correct the cause before starting a new run.
+
+[Architecture and timing semantics](../../../../docs/architecture/RPI_TIMELAPSE.md) · [Test results and user acceptance](../../../../docs/testing/PHASE_2_ACCEPTANCE.md)

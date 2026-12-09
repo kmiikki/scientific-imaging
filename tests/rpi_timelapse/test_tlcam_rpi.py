@@ -1,7 +1,10 @@
 """Camera-free tests for the RPi tlcam bridge and reused USB motion policy."""
 import importlib.util
 from contextlib import redirect_stdout, redirect_stderr
+import csv
+import errno
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -23,14 +26,20 @@ from motion import MotionObserver
 from preview import TimelapsePreview
 from camera_shared.camera_preview import PreviewWindow, fit_image
 import cv2
+import storage
+
+
+def camera_fakes():
+    camera_spec = importlib.util.spec_from_file_location(
+        'rpi_camera_test_fakes', ROOT / 'tests/rpi_camera/test_camera.py')
+    fakes = importlib.util.module_from_spec(camera_spec)
+    camera_spec.loader.exec_module(fakes)
+    return fakes
 
 
 class TimelapseTests(unittest.TestCase):
     def test_fake_request_capture_motion_and_release(self):
-        camera_spec = importlib.util.spec_from_file_location(
-            'rpi_camera_test_fakes', ROOT / 'tests/rpi_camera/test_camera.py')
-        fakes = importlib.util.module_from_spec(camera_spec)
-        camera_spec.loader.exec_module(fakes)
+        fakes = camera_fakes()
         fake = fakes.FakeCamera(af=True)
         with tempfile.TemporaryDirectory() as directory:
             args = app.parse_args(['--camera', '3', '--sensor-mode', '1', '--resolution', '128x96',
@@ -50,7 +59,6 @@ class TimelapseTests(unittest.TestCase):
             self.assertTrue(all(request.released for request in fake.requests))
             paths = list(Path(directory).rglob('*-frames.jsonl'))
             self.assertEqual(len(paths), 1)
-            import json
             records = [json.loads(line) for line in paths[0].read_text().splitlines()]
             self.assertEqual(len(records), 3)
             self.assertTrue(all(item['requested_iso'] == 200 for item in records))
@@ -62,7 +70,6 @@ class TimelapseTests(unittest.TestCase):
             first_pair = json.loads(pairs[0].read_text())
             self.assertIn(first_pair['after_request_metadata']['SensorTimestamp'],
                           {item['metadata']['SensorTimestamp'] for item in records})
-            import csv
             timing_path = next(Path(directory).rglob('*-timing.csv'))
             with timing_path.open(newline='') as handle:
                 diagnostics = [json.loads(row['diagnostic']) for row in csv.DictReader(handle)]
@@ -70,10 +77,7 @@ class TimelapseTests(unittest.TestCase):
                           {row['timestamp_basis'] for row in diagnostics})
 
     def test_failed_request_releases_camera(self):
-        camera_spec = importlib.util.spec_from_file_location(
-            'rpi_camera_failure_fakes', ROOT / 'tests/rpi_camera/test_camera.py')
-        fakes = importlib.util.module_from_spec(camera_spec)
-        camera_spec.loader.exec_module(fakes)
+        fakes = camera_fakes()
         fake = fakes.FakeCamera()
         fake.array_error = True
         with tempfile.TemporaryDirectory() as directory:
@@ -87,6 +91,76 @@ class TimelapseTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertTrue(fake.closed)
             self.assertTrue(all(request.released for request in fake.requests))
+
+    def test_image_write_failure_is_recorded_and_camera_is_released(self):
+        fakes = camera_fakes()
+        fake = fakes.FakeCamera()
+        atomic_bytes = storage.atomic_bytes
+
+        def fail_image(path, *args, **kwargs):
+            if path.suffix == '.png':
+                raise OSError(errno.ENOSPC, 'No space left on device')
+            return atomic_bytes(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            args = app.parse_args(['--camera', '7', '--output-dir', directory, '--format', 'png',
+                                   '--auto-start', '--no-preview', '--max-frames', '1'])
+            error = io.StringIO()
+            with patch.dict(sys.modules, libcamera=fakes.LC), patch('os.getcwd', return_value=directory), \
+                    patch.object(storage, 'atomic_bytes', side_effect=fail_image), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(error):
+                result = app.run(args, cameras=fakes.CAMERAS, factory=lambda _: fake, sync=lambda _: None)
+            self.assertEqual(result, 1)
+            self.assertIn('No space left', error.getvalue())
+            session = json.loads(next(Path(directory).rglob('tlcam-*.json')).read_text())['session']
+            self.assertEqual((session['state'], session['stop_reason']), ('failed', 'runtime_error'))
+            self.assertEqual((session['counters']['images'], session['counters']['failed']), (0, 1))
+            self.assertFalse(list(Path(directory).rglob('*.png')))
+            with next(Path(directory).rglob('*-events.csv')).open(newline='') as events:
+                errors = [row for row in csv.DictReader(events) if row['event'] == 'capture_failed']
+            self.assertEqual([row['result'] for row in errors], ['ERROR'])
+            self.assertTrue(fake.closed)
+            self.assertTrue(all(request.released for request in fake.requests))
+
+    def test_interactive_ready_preview_updates_before_enter_starts_capture(self):
+        fakes = camera_fakes()
+        fake = fakes.FakeCamera()
+        window = SimpleNamespace(show=Mock(), close=Mock(), is_closed=lambda: False)
+        live = np.full((48, 64, 3), 91, np.uint8)
+        incoming = Mock()
+        incoming.make_array.return_value = live
+
+        def terminal_wait(inputs, outputs, errors, timeout):
+            self.assertLessEqual(timeout, .2)
+            self.assertFalse(any('main' in request.streams for request in fake.requests))
+            if not incoming.make_array.called:
+                fake.post_callback(incoming)
+            return [], [], []
+
+        def preview_factory(*args, **kwargs):
+            return TimelapsePreview(*args, **kwargs, window_factory=lambda *a, **k: window)
+
+        # Two polls before injecting a frame, one to render it, one to start.
+        with tempfile.TemporaryDirectory() as directory:
+            args = app.parse_args(['--camera', '7', '--output-dir', directory,
+                                   '--sensor-mode', '1', '--max-frames', '1'])
+            error = io.StringIO()
+            with patch.dict(sys.modules, libcamera=fakes.LC), patch('os.getcwd', return_value=directory), \
+                    patch.object(app.sys.stdin, 'isatty', return_value=True), \
+                    patch.object(app.select, 'select', side_effect=terminal_wait), \
+                    patch('cv2.waitKey', side_effect=[-1, -1, -1, 13]), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(error):
+                result = app.run(args, cameras=fakes.CAMERAS, factory=lambda _: fake,
+                                 preview_factory=preview_factory, sync=lambda _: None)
+            self.assertEqual(result, 0, error.getvalue())
+            self.assertEqual(len(list(Path(directory).rglob('*.jpg'))), 1)
+            ready = [call.args[0] for call in window.show.call_args_list if 'READY' in call.args[1]]
+            self.assertGreaterEqual(len(ready), 2)
+            np.testing.assert_array_equal(ready[-1], live)
+            incoming.make_array.assert_called_once_with('lores')
+            self.assertIsNone(fake.post_callback)
+            window.close.assert_called_once_with()
+            self.assertTrue(fake.closed)
 
     def test_iso_wb_focus_arguments(self):
         args = app.parse_args(['--ISO', '250', '--rgain', '1.4', '--bgain', '1.6',
@@ -125,6 +199,26 @@ class TimelapseTests(unittest.TestCase):
         # The wait uses the supplied absolute counter target.
         clock = iter((0., .5, 1.0))
         self.assertTrue(app.wait_absolute(1., threading.Event(), counter=lambda: next(clock)))
+        # With no GUI the full remaining interval is interruptible in one wait.
+        stop = Mock()
+        stop.is_set.return_value = False
+        stop.wait.return_value = True
+        self.assertFalse(app.wait_absolute(310, stop, counter=lambda: 10))
+        stop.wait.assert_called_once_with(300)
+
+    def test_existing_schema_1_settings_load_and_cli_override(self):
+        legacy = {'schema_version': '1.0', 'program': 'tlcam-rpi.py',
+                  'settings': {'capture': {'interval_s': 21}, 'output': {'prefix': 'sample-'},
+                               'preview': {'enabled': True, 'view': 'roi', 'max_fps': 4}}}
+        with tempfile.TemporaryDirectory() as directory, patch('os.getcwd', return_value=directory):
+            overlay = Path(directory) / 'tlcam-rpi.json'
+            overlay.write_text(json.dumps(legacy))
+            config, sources = app.timelapse_settings(app.parse_args(['--interval', '15']))
+        self.assertIn(overlay, sources)
+        self.assertEqual(config['capture']['interval_s'], 15)
+        self.assertEqual(config['output']['prefix'], 'sample-')
+        self.assertEqual((config['preview']['view'], config['preview']['max_fps']), ('roi', 4))
+        self.assertFalse(config['detection']['enabled'])
 
     def test_motion_no_change_change_and_roi(self):
         args = app.parse_args(['--motion', '--motion-interval', '1',
@@ -184,10 +278,57 @@ class TimelapseTests(unittest.TestCase):
             self.assertEqual(row['frame_received_s'], '0.100000000')
             frame = store.frames.name
             store.close()
-            import json
             item = json.loads(Path(frame).read_text().splitlines()[0])
             self.assertEqual(item['metadata']['SensorTimestamp'], 100)
             self.assertEqual(item['requested_iso'], 200)
+
+    def test_lores_latest_frame_pause_off_deadline_and_callback_error(self):
+        settings = {'transforms': {'rotate': 0, 'grayscale': False, 'inverse': False}}
+        window = SimpleNamespace(show=Mock(), close=Mock(), is_closed=lambda: False)
+        view = TimelapsePreview(True, settings, (8, 8), None, window_factory=lambda *a, **k: window)
+        first = np.zeros((8, 8, 3), np.uint8)
+        newest = np.full_like(first, 77)
+        request = Mock()
+        request.make_array.side_effect = [first, newest, RuntimeError('lores mapping failed')]
+        with patch('cv2.waitKey', return_value=-1) as key, patch('preview.time.monotonic') as clock:
+            view.service()
+            clock.return_value = 10
+            view.receive(request)
+            clock.return_value = 10.1
+            view.receive(request)
+            request.make_array.assert_called_once_with('lores')
+            clock.return_value = 11
+            view.receive(request)
+            self.assertEqual(len(view.frames), 1)
+            view.service()
+            np.testing.assert_array_equal(window.show.call_args.args[0], newest)
+            key.return_value = ord('p')
+            view.service()
+            self.assertIn('PAUSED', window.show.call_args.args[1][0])
+            clock.return_value = 12
+            view.receive(request)
+            self.assertEqual(request.make_array.call_count, 2)
+            key.return_value = ord('o')
+            view.service()
+            self.assertIn('OFF', window.show.call_args.args[1][0])
+            view.receive(request)
+            self.assertEqual(request.make_array.call_count, 2)
+            view.service()  # O restores collection in the same window.
+            self.assertTrue(view.collecting)
+            key.return_value = -1
+            view.service(.001)
+            view.receive(request)
+            self.assertEqual(request.make_array.call_count, 2)
+            view.service()
+            error = io.StringIO()
+            with redirect_stderr(error):
+                view.receive(request)
+                view.service()
+            self.assertIn('lores mapping failed', error.getvalue())
+            self.assertEqual(view.close_reason, 'display_error')
+            self.assertFalse(view.enabled)
+            self.assertEqual(view.service(8), 8)
+            window.close.assert_called_once_with()
 
     def test_preview_fov_roi_geometry_and_initial_window_guard(self):
         window = SimpleNamespace(name='tlcam', screen=(1280, 720), normal=(900, 600),
@@ -200,7 +341,7 @@ class TimelapseTests(unittest.TestCase):
         self.assertEqual(factory.call_args.kwargs['flags'],
                          cv2.WINDOW_NORMAL | cv2.WINDOW_FREERATIO | cv2.WINDOW_GUI_NORMAL)
         pixels = np.zeros((96, 128, 3), np.uint8)
-        with patch('cv2.resizeWindow'), patch('cv2.destroyWindow'):
+        with patch('cv2.resizeWindow') as resize, patch('cv2.destroyWindow') as destroy:
             view.show(pixels)
             self.assertEqual(window.show.call_args.args[0].shape[:2], (96, 128))
             self.assertEqual(window.show.call_args.kwargs['text_style'], 'overlay')
@@ -211,8 +352,12 @@ class TimelapseTests(unittest.TestCase):
                 view.poll()
             self.assertEqual(window.show.call_args.args[1], ())
             self.assertEqual(window.show.call_args.kwargs['text_style'], 'overlay')
+            resize.assert_called_once()
+            destroy.assert_not_called()
+        factory.assert_called_once()
         self.assertEqual(window.minimum_image_size, (160, 120))
-        window._open.assert_called_once()
+        window._open.assert_not_called()
+        window.close.assert_not_called()
         self.assertFalse(settings['transforms']['inverse'])
         with patch('cv2.getWindowProperty', return_value=1), \
              patch('cv2.getWindowImageRect', return_value=(0, 0, 1100, 550)):

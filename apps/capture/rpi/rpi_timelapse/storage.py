@@ -216,34 +216,36 @@ class SessionStore:
 
     def detection_pair(self, observation, rule_id):
         """Save Detector.prepare() pixels and matching request metadata."""
-        self.pair_count += 1
+        number = self.pair_count + 1
         folder = self.directory / (self.stem + '-motion')
         folder.mkdir(exist_ok=True)
         names = []
         for label in ('before', 'after'):
-            name = f'{self.pair_count:06d}-{label}.png'
+            name = f'{number:06d}-{label}.png'
             atomic_bytes(folder / name, encode_image(observation[label], 'png', 90, ''))
             names.append(str(Path(folder.name) / name))
         if 'motion' not in self.handles:
             self._csv('motion', ['pair', 'rule_id', 'settings_id', 'detection_settings_id',
                                  'before_s', 'after_s', 'score', 'before_file', 'after_file'])
             self._json()
-        self._row('motion', [self.pair_count, rule_id, 1, 1,
-                             observation['before_s'], observation['after_s'],
-                             observation['score'], *names])
-        metadata_name = f'{self.pair_count:06d}-metadata.json'
+        metadata_name = f'{number:06d}-metadata.json'
         atomic_bytes(folder / metadata_name, json_bytes({
-            'pair': self.pair_count, 'rule_id': rule_id, 'roi': self.document['settings']['roi'],
+            'pair': number, 'rule_id': rule_id, 'roi': self.document['settings']['roi'],
             'before_file': names[0], 'after_file': names[1],
             'before_request_metadata': observation.get('before_metadata'),
             'after_request_metadata': observation.get('after_metadata')}))
+        self._row('motion', [number, rule_id, 1, 1,
+                             observation['before_s'], observation['after_s'],
+                             observation['score'], *names])
+        self.pair_count = number
 
     def event(self, kind, detail, at, cycle):
         if 'events' not in self.handles:
             self._csv('events', ['timestamp', 'time', 'cycle', 'source', 'event', 'old', 'new', 'result', 'detail'])
             self._json()
+        result = {'capture_failed': 'ERROR', 'detection_failed': 'ERROR', 'drop': 'MISSED'}.get(kind, 'OK')
         self._row('events', [datetime.now().astimezone().isoformat(timespec='microseconds'),
-                             at, cycle, 'runtime', kind, '', '', 'OK', json.dumps(detail, default=str)])
+                             at, cycle, 'runtime', kind, '', '', result, json.dumps(detail, default=str)])
 
     def finish(self, machine, reason, elapsed):
         normal = reason in ('max_frames', 'duration', 'number_limit', 'requested')

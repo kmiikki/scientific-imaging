@@ -32,7 +32,7 @@ spec = importlib.util.spec_from_file_location('preview_deps', HERE/'preview_deps
 preview_deps = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(preview_deps)
 MANAGER = 'scientific-imaging-apps-v1'
-INSTALLER_VERSION = "1.2.0"
+INSTALLER_VERSION = "1.2.1"
 RETIRED_COMMANDS = frozenset({
     "aspectrum.py",
     "datamerge.py",

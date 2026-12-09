@@ -3,9 +3,9 @@
 Tools for scientific camera capture, calibration, region-of-interest selection,
 image analysis, perspective geometry and video workflows.
 
-**Phase 1 version 1.2.0 · PENDING ACCEPTANCE**
+**Phase 2 version 1.2.1 · PENDING ACCEPTANCE**
 
-[Changelog](CHANGELOG.md) · [Phase 1 acceptance](docs/testing/PHASE_1_ACCEPTANCE.md)
+[Changelog](CHANGELOG.md) · [Raspberry Pi timelapse guide](apps/capture/rpi/rpi_timelapse/README.md) · [Phase 2 results](docs/testing/PHASE_2_ACCEPTANCE.md) · [Phase 1 acceptance](docs/testing/PHASE_1_ACCEPTANCE.md)
 
 ## Applications and platforms
 

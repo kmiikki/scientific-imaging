@@ -1,7 +1,7 @@
 # Application versions and provenance
 
-The versions below identify the application entrypoints. SPi Phase 1 and its
-Linux application installer are 1.2.0. Laboratory acceptance is pending. Managed generic
+The versions below identify the application entrypoints. SPi Phase 2 and its
+Linux application installer are 1.2.1. Laboratory acceptance is pending. Managed generic
 Python payload IDs are derived from their file hashes and interpreter. Cam-imgcheck
 0.2.0 and native cam-preview 0.2.3 use independently versioned bundles.
 
@@ -74,7 +74,7 @@ A source ID is the historical entrypoint digest. The prior column records the ac
 | [roi-sharpness-rpi.py](../../apps/calibration/focus/roi-sharpness-rpi.py) | 1.4 | 1.5 | `daf523d7eb3e` | Use ROI JSON or normalized manual coordinates; remove standalone INI reading. | Weighted OpenCV 8-bit measurement, specific to this validated algorithm. |
 | [roiapps.py](../../apps/roi/editor/roiapps.py) | src b7093ad9b3d8 | 1.0.0 | `b7093ad9b3d8` | First numbered SPi release; expose installed ROI commands and honor managed runtimes. | No scalar scientific GRAY calculation in the command. |
 | [testlines.py](../../apps/analysis/image/testlines.py) | 1.1.1 | 1.1.1 | `19285da5ed12` | Existing version retained. | Arithmetic profile intensity in 8-bit DN for the calibration/test series. |
-| [tlcam-rpi.py](../../apps/capture/rpi/tlcam-rpi.py) | 1.0 | 1.0 | `208f1a96d7ba` | Existing version retained. | Weighted conversion for optional view, export or motion analysis; capture retains its negotiated format. |
+| [tlcam-rpi.py](../../apps/capture/rpi/tlcam-rpi.py) | 1.0 | 1.0.1 | `56cbcd6a851e` | Live alignment preview, persistent capture window and interruptible absolute-grid waits. | Weighted conversion for optional view, export or motion analysis; capture retains its negotiated format. |
 | [tlcam-usb.py](../../apps/capture/usb/tlcam-usb.py) | 0.5.5 | 0.5.5 | `5a97bba32f43` | Existing version retained. | Weighted conversion for optional view, export or motion analysis; capture retains its negotiated format. |
 | [vid2pic.py](../../apps/media/video-to-images/vid2pic.py) | 1.2.1 | 1.2.1 | `09d252efdc41` | Existing version retained. | No scalar scientific GRAY calculation in the command. |
 | [video-rescale.py](../../apps/analysis/video/video-rescale.py) | 0.1 | 0.1 | `48cceb50dbc6` | Existing version retained. | No scalar scientific GRAY calculation in the command. |

@@ -9,7 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
-import queue
+import select
 import signal
 import sys
 import threading
@@ -22,7 +22,7 @@ if str(HELPERS) not in sys.path:
 os.environ.setdefault('NO_AT_BRIDGE', '1')
 
 from deps import (still, Scheduler, CaptureWindow, estimate_capture_budget,
-                  SessionClock, CycleTiming, initial_sync, get_sec_fractions,
+                  SessionClock, CycleTiming, get_sec_fractions,
                   iso_to_analogue_gain)
 from preview import TimelapsePreview
 from storage import SessionStore, preflight
@@ -31,7 +31,7 @@ from camera_shared.config_discovery import discover
 from capture_common.files import read_json
 from tlcam.schedule import load_csv, validate as validate_schedule
 
-VERSION = '1.0'
+VERSION = '1.0.1'
 
 
 def positive(text):
@@ -57,6 +57,8 @@ def number(text):
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    p.add_argument('--debug', action='store_true', help='show request, preview and libcamera diagnostics')
+    p.add_argument('-v', '--verbose', action='store_true', help='show resolved camera and stream settings')
     p.add_argument('--version', action='version', version='tlcam-rpi.py ' + VERSION)
     p.add_argument('-i', '--interactive', action='store_true', help='prompt for camera and timelapse settings')
     p.add_argument('-a', '--auto-start', action=argparse.BooleanOptionalAction, default=None)
@@ -320,51 +322,40 @@ def still_arguments(args, timelapse):
 
 
 def wait_absolute(deadline, stop, tick=None, *, counter=time.perf_counter):
-    """Wait on a perf_counter target; busy-wait only the final 2 ms."""
+    """Wait interruptibly for a monotonic target, servicing only an open window."""
     while not stop.is_set():
         remaining = deadline - counter()
         if remaining <= 0:
             return True
-        if tick is not None and remaining > .005:
-            tick(remaining)
-            remaining = deadline - counter()
-            if remaining <= 0:
-                return True
-        if remaining > .02:
-            stop.wait(min(.02, remaining - .002))
-        elif remaining > .002:
-            stop.wait(min(.001, remaining - .002))
-        # No relative sleep in the precision window. The absolute target
-        # survives camera and filesystem delays; missed slots are retired.
+        if tick is None:
+            return not stop.wait(remaining)
+        sleep_for = tick(remaining)
+        remaining = deadline - counter()
+        if remaining > 0:
+            stop.wait(min(remaining, sleep_for))
     return False
 
 
-def ask_start(preview, cap, stop):
+def ask_start(preview, stop):
     if not sys.stdin.isatty():
         raise ValueError('Start capture requires a terminal; use --auto-start for unattended capture')
-    answers = queue.Queue(maxsize=1)
-    def receive():
-        try:
-            answers.put((input('Start capture? [Y/n]: '), None))
-        except BaseException as exc:
-            answers.put((None, exc))
-    threading.Thread(target=receive, name='tlcam-rpi-start-answer', daemon=True).start()
+    print('Start capture? [Y/n] (Enter in the preview also starts): ', end='', flush=True)
     while not stop.is_set():
-        try:
-            answer, error = answers.get_nowait()
-            if error:
-                raise error
-            return answer.strip().lower() in ('', 'y', 'yes')
-        except queue.Empty:
-            pass
-        if preview.enabled:
-            preview.poll()
-        stop.wait(.02)
+        delay = preview.service()
+        if preview.start_requested:
+            print()
+            return True
+        # The bounded terminal wait also handles Ctrl+C after the window closes.
+        readable, _, _ = select.select([sys.stdin], [], [], min(.2, delay))
+        if readable:
+            answer = sys.stdin.readline()
+            return bool(answer) and answer.strip().lower() in ('', 'y', 'yes')
     return False
 
 
 def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
-        sync=initial_sync, fraction=get_sec_fractions, preview_factory=TimelapsePreview):
+        sync=None, fraction=get_sec_fractions, preview_factory=TimelapsePreview):
+    os.environ.setdefault('LIBCAMERA_LOG_LEVELS', '*:DEBUG' if args.debug else '*:WARN')
     cameras = still.rc.camera_rpi.discover_cameras(index=args.camera, device=args.device) if cameras is None else cameras
     if args.list_cameras:
         still.rc._print_cameras(cameras)
@@ -377,6 +368,7 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
     cap = preview = store = clock = None
     machine = None
     reason = 'requested'
+    exit_code = 0
     try:
         options, sources = timelapse_settings(args)
         if not options['capture']['auto_start_capture'] and not sys.stdin.isatty() and not args.list_modes:
@@ -421,18 +413,34 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
         cap.configure(config['mode'], config['resolution'], settings,
                       af_mode=sa.af_mode, af_lock=sa.af_lock,
                       lens_position=sa.lens_position, focus_distance=sa.focus_distance)
-        cap.start()  # One-shot AF, if selected, runs once and must verify here.
-        _, first = cap.read()  # Fresh controls before the clock origin.
         options['preview']['enabled'] = config['capture']['preview']['enabled']
+        if (options['preview']['enabled'] and not os.getenv('DISPLAY') and not os.getenv('WAYLAND_DISPLAY')
+                and preview_factory is TimelapsePreview):
+            print('WARNING: No display session; continuing without preview.', file=sys.stderr)
+            options['preview']['enabled'] = False
         preview = preview_factory(options['preview']['enabled'], settings, config['resolution'], bounds,
                                   width=options['preview']['width'], view=options['preview']['view'],
                                   fullscreen=options['preview']['fullscreen'],
                                   text_style=options['preview']['text_style'])
         preview.text = options['preview']['text']
+        preview.period = 1 / options['preview']['max_fps']
         if preview.enabled:
-            preview.show(first)
-            preview.poll()
-        if not capture['auto_start_capture'] and not ask_start(preview, cap, stop):
+            cap.picam.real.post_callback = preview.receive
+        cap.start()  # Verify one-shot AF, when selected, before the measurement clock.
+        _, first = cap.read(record_preview=False)
+        print(f"Timelapse {VERSION} | {camera['model']} #{camera['num']} | "
+              f"{config['resolution'][0]}x{config['resolution'][1]} | interval {capture['interval_s']} s", flush=True)
+        if args.verbose or args.debug:
+            print('Config sources:', ', '.join(map(str, [*config['sources'], *sources])) or 'defaults/CLI')
+            print('Stream configuration:', json.dumps(cap.actual_configuration, default=str))
+            print('Requested controls:', json.dumps(cap.requested_controls(), default=str))
+        if args.debug:
+            print('First request:', json.dumps(cap.metadata, default=str))
+        if preview.enabled:
+            preview.frames.append(first)
+            preview.service()
+        del first
+        if not capture['auto_start_capture'] and not ask_start(preview, stop):
             return 0
         if stop.is_set():
             return 0
@@ -462,19 +470,26 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
                              camera, cap, sources, config['requested_iso'], force=args.force)
         store.capture_window = machine.capture_window
         print(f'Session directory: {store.directory}\nMetadata: {store.meta_path.name}', flush=True)
-        print('Ctrl+C ends after the current image. Space/V: ROI/FOV; F: fullscreen; Q/Esc: close preview.', flush=True)
+        print('Ctrl+C stops after the current image. ? shows preview controls. Q/Esc closes the window only.', flush=True)
         store.started()
-        sync(fraction)  # Keep the established busy-wait alignment before time zero.
+        # Align the origin near the next wall-clock second, then use monotonic targets.
+        if sync is None:
+            alignment = (-fraction(6)) % 1
+            wait_absolute(time.perf_counter() + alignment, stop, preview.service if preview.enabled else None)
+        else:
+            sync(fraction)
         clock = clock_factory()
+        preview.status = 'LIVE'
         motion = MotionObserver(detector_settings)
         next_detect = 0.0
         last_acquisition = .1
         rule_id = None
-        last_preview = -1.0
         def flush_events():
             nonlocal next_detect
             for event in machine.events:
                 store.event(event['kind'], event, str(event['time_s']), machine.cycle)
+                if event['kind'] == 'drop':
+                    print(f"WARNING: Missed {event['count']} capture slot(s): {event['reason']}", file=sys.stderr)
                 if event['kind'] == 'reference_reset':
                     motion.reset()
                     next_detect = clock.now()
@@ -527,17 +542,7 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
             if deadline is None:
                 machine.stopped = 'requested'
                 break
-            def tick(remaining):
-                nonlocal last_preview
-                if not preview.enabled:
-                    return
-                preview.poll()
-                reserve = max(.4, 2 * exposure_s + .2)
-                if remaining > reserve and clock.now() - last_preview >= 1 / options['preview']['max_fps']:
-                    _, frame = cap.read()
-                    preview.show(frame)
-                    last_preview = clock.now()
-            if not wait_absolute(deadline, stop, tick, counter=clock.counter):
+            if not wait_absolute(deadline, stop, preview.service if preview.enabled else None, counter=clock.counter):
                 machine.stopped = 'requested'
                 break
             machine.advance(clock.now())
@@ -549,6 +554,7 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
             detect_due = machine.motion is not None and 'settle' not in machine.pauses and next_detect <= now
             if not capture_due and not detect_due:
                 continue
+            preview.collecting = False
             timing = CycleTiming(clock)
             attempt = machine.begin(timing.start.elapsed_s) if capture_due else None
             reused_detection = attempt is None
@@ -584,17 +590,24 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
                         timing = CycleTiming(clock)
                         attempt = machine.begin(timing.start.elapsed_s)
                 if attempt is not None:
-                    pixels = still.saved_image(full, settings, bounds)
+                    # This request owns full; encode the ROI view synchronously before releasing it.
+                    pixels = still.transform_image(still.crop_image(full, bounds),
+                                                   settings['transforms'], settings.get('geometry'))
                     row = store.save(attempt.number, pixels, record, received_at,
                                      frame_received_s, timing, attempt, clock,
                                      machine.effective_interval or interval,
                                      basis=('delivered_frame_selection' if reused_detection
                                             else 'application_acquisition_dispatch'))
+                    del pixels
+                del full
             except Exception as exc:
                 if attempt is not None:
                     machine.finish(clock.now(), saved=False)
-                store.event('capture_failed' if attempt is not None else 'detection_failed',
-                            str(exc), f'{clock.now():.9f}', machine.cycle)
+                try:
+                    store.event('capture_failed' if attempt is not None else 'detection_failed',
+                                str(exc), f'{clock.now():.9f}', machine.cycle)
+                except OSError as log_error:
+                    print(f'ERROR: Could not record failure: {log_error}', file=sys.stderr)
                 raise
             if attempt is not None:
                 machine.finish(clock.now(), saved=True)
@@ -602,41 +615,53 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
                 machine.advance(clock.now())
             save_pair(pair)
             flush_events()
-            if preview.enabled:
-                preview.show(full, 'SAVED ' + row['filename'] if attempt is not None else 'MOTION CHECK')
-                preview.poll()
+            # The last lores view remains mapped while the full measurement image is saved.
             if attempt is not None:
                 print(f"{row['ts_iso']} time {row['time']} {row['filename']} latency {row['latency_s']} s", flush=True)
         reason = machine.stopped or 'requested'
-        return 0 if reason in ('max_frames', 'duration', 'number_limit', 'requested') else 1
+        print(f'Timelapse ended ({reason}): {machine.saved} saved, {machine.failed} failed, '
+              f'{machine.dropped} missed.', flush=True)
+        exit_code = 0 if reason in ('max_frames', 'duration', 'number_limit', 'requested') else 1
     except KeyboardInterrupt:
         reason = 'requested'
-        return 130
+        exit_code = 130
     except Exception as exc:
         reason = 'runtime_error'
         print('ERROR:', exc, file=sys.stderr)
-        return 1
+        exit_code = 1
     finally:
         signal.signal(signal.SIGINT, old_signal)
         try:
             if machine is not None and store is not None:
                 if machine.attempt is not None:
                     machine.finish(clock.now() if clock is not None else machine.time, saved=False)
-                store.finish(machine, reason if reason != 'requested' or not machine.stopped else machine.stopped,
-                             clock.now() if clock is not None else 0)
+                try:
+                    store.finish(machine, reason if reason != 'requested' or not machine.stopped else machine.stopped,
+                                 clock.now() if clock is not None else 0)
+                except OSError as exc:
+                    print(f'ERROR: Session metadata incomplete: {exc}', file=sys.stderr)
+                    exit_code = 1
         finally:
             try:
                 if store is not None:
-                    store.close()
+                    try:
+                        store.close()
+                    except OSError as exc:
+                        print(f'ERROR: Could not close session files: {exc}', file=sys.stderr)
+                        exit_code = 1
             finally:
                 try:
                     if preview is not None:
-                        if hasattr(preview, 'diagnostics'):
+                        if args.debug:
                             print('Preview diagnostics:', json.dumps(preview.diagnostics(), default=str), flush=True)
                         preview.close()
                 finally:
                     if cap is not None:
                         cap.release()
+                        # Remove the hook after stopping the camera callback thread.
+                        if preview is not None:
+                            cap.picam.real.post_callback = None
+    return exit_code
 
 
 def main(argv=None):
