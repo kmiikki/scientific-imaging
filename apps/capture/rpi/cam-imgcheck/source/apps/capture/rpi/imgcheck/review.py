@@ -163,15 +163,36 @@ class Session:
                                       cv2.mean(cv2.cvtColor(full, cv2.COLOR_BGR2GRAY))[0])
             self.fast_region, self.fast_metrics, self.fast_analysis_ns = region, metrics, acquired
         cap = self.cap
+        # FAST observes the current request without waiting for a settled
+        # sequence or changing the verifier used by main-stream captures.
+        observed = md.get('SensorTimestamp')
+        exposure = md.get('ExposureTime')
+        timing_valid = all(isinstance(v, Real) and math.isfinite(v) and v > 0
+                           for v in (observed, exposure))
+        pending = cap.flush is not None and (
+            not timing_valid or observed - exposure * 1000 < cap.flush or not cap._matches(md))
         record = dict(camera=cap.camera, frame_metadata=md, frame_role='live', pixel_source='lores',
                       exposure=dict(requested_us=cap.manual_us, requested_analogue_gain=cap.expected_gain),
                       af=cap.focus_state.copy(), white_balance=cap.wb_state.copy(),
                       sensor_mode=cap.sensor_mode, af_window=self.af_window.copy(),
-                      isp_requested=self.isp.copy())
+                      isp_requested=self.isp.copy(), controls_pending=pending)
         end = perf_counter_ns()
         timing = dict(acquisition_ns=acquired-start, analysis_ns=end-acquired if refresh else 0,
                       capture_analysis_ns=end-start, histogram_updated=refresh)
         return Shot(full, region, region, received, record, self.fast_metrics, timing)
+
+    def save_paused(self, shot, region, roi_view, rotation):
+        """Save the frozen stream with its metadata and a fresh analysis of its pixels."""
+        area = region if roi_view else Region('fov', (0, 0, *region.size), region.size)
+        record = dict(shot.camera_record, frame_role='paused', presentation=dict(self.presentation))
+        start = perf_counter_ns()
+        metrics = analyze_patch(crop_image(shot.image, stream_rect(region.xywh, region.size, shot.image.shape)),
+                                self.args.low, self.args.high)
+        metrics['fov_bw_mean'] = (metrics['bw_mean'] if region.source == 'fov' else
+                                  cv2.mean(cv2.cvtColor(shot.image, cv2.COLOR_BGR2GRAY))[0])
+        frozen = replace(shot, region=region, saved_area=area, camera_record=record, metrics=metrics,
+                         timing=dict(shot.timing, paused_analysis_ns=perf_counter_ns()-start))
+        return self.save(frozen, rotation)
 
     def take(self, reference=None):
         if reference is not None and reference.camera_record.get('pixel_source') != 'main':
@@ -267,7 +288,10 @@ class Session:
         if image.exists() or sidecar.exists() or (ref_file and ref_file.exists()):
             raise FileExistsError(f'Capture name already exists: {stem}')
         start = perf_counter_ns()
-        pixels = rotate_image(crop_image(shot.image, shot.saved_area.xywh), rotation)
+        paused = shot.camera_record.get('frame_role') == 'paused'
+        saved_rect = (stream_rect(shot.saved_area.xywh, shot.saved_area.size, shot.image.shape)
+                      if paused else shot.saved_area.xywh)
+        pixels = rotate_image(crop_image(shot.image, saved_rect), rotation)
         payload = encode_image(pixels, args.format, args.quality, '')
         encoded = perf_counter_ns()
         atomic_bytes(image, payload)
@@ -286,16 +310,21 @@ class Session:
                             image_format=args.format, jpeg_quality=args.quality if args.format=='jpg' else None,
                             image_sha256=hashlib.sha256(payload).hexdigest(),
                             capture_requested=args.capture, capture_area='fov' if shot.saved_area.source=='fov' else 'roi',
-                            roi=shot.region.record(), saved_xywh=shot.saved_area.xywh,
-                            rotation_cw_degrees=rotation, saved_xywh_space='native main',
+                            roi=shot.region.record(), saved_xywh=saved_rect,
+                            rotation_cw_degrees=rotation,
+                            saved_xywh_space=('preview lores' if paused and shot.camera_record['pixel_source'] == 'lores'
+                                              else 'native main'),
                             reference_rotation_cw_degrees=rotation if ref_file else None,
-                            source_size=shot.region.size, saved_size=[pixels.shape[1],pixels.shape[0]],
+                            source_size=[shot.image.shape[1], shot.image.shape[0]],
+                            saved_size=[pixels.shape[1],pixels.shape[0]],
                             host_received_at=shot.received.isoformat(timespec='microseconds'),
                             filename_time_basis='host wall clock at accepted Picamera2 request delivery',
                             sensor_timestamp_ns=shot.camera_record['frame_metadata'].get('SensorTimestamp'),
                             verified_exposure_start_wall_time=None,
                             saved_at=datetime.now().astimezone().isoformat(timespec='microseconds'),
                             camera=shot.camera_record, analysis=shot.metrics, timing_ns=timing)
+            if paused:
+                metadata['saved_native_xywh'] = shot.saved_area.xywh
             atomic_bytes(sidecar, json_bytes(metadata))
         except BaseException:
             if published_ref:

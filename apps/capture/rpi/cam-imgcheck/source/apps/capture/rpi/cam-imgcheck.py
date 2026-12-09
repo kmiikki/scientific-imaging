@@ -74,7 +74,7 @@ def arguments(argv=None):
     g=p.add_mutually_exclusive_group()
     g.add_argument('--start-mode',choices=('live','review'),default='live',help='initial GUI operating mode')
     g.add_argument('--no-live',action='store_const',const='review',dest='start_mode',help='alias for --start-mode review')
-    p.add_argument('--preview-mode',choices=('verified','fast'),default='verified',
+    p.add_argument('--preview-mode',choices=('verified','fast'),default='fast',
                    help='LIVE stream: settled main frames or lores with a separate histogram cadence (GUI X)')
     p.add_argument('--ev-step',type=float,default=1/3,help='EXP and AG keyboard step in EV, >0 and <=3')
     p.add_argument('--aperture',type=float,metavar='F',help='positive finite user-reported f-number (metadata only)')

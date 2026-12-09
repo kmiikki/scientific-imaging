@@ -1,4 +1,4 @@
-# cam-imgcheck.py 0.1.4
+# cam-imgcheck.py 0.2.0
 
 Commands in this guide run from the bundled `source/` directory. For the repository
 launcher, see the [repository usage guide](../../../../../../../docs/cam-imgcheck/README.md).
@@ -6,8 +6,8 @@ launcher, see the [repository usage guide](../../../../../../../docs/cam-imgchec
 ## Select exposure and accept an image
 
 Use a working graphical camera session. This example selects the reported IMX708
-index, 30 ms exposure and gain 2. Display and still share the same configuration's
-RGB888 main stream by default. A display copy is resized with the original 8-bit levels.
+index, 30 ms exposure and gain 2. LIVE FAST displays RGB lores. LIVE VERIFIED and
+still captures use the RGB888 main stream from the same configuration.
 
 Check `--list-cameras` for the index on your Pi. USB/UVC devices do not appear in
 the CSI list. The only CSI camera is selected automatically. With several CSI
@@ -24,11 +24,11 @@ python3 apps/capture/rpi/cam-imgcheck.py --camera 0 --resolution 1280x720 --shut
 2. Adjust exposure with +/−, AG with 1/2. The default step is 1/3 EV, factor
    2^(1/3). E accepts exact microseconds (for example 30000); G accepts exact AG
    (2.5). Use a decimal point; Backspace edits, Esc cancels.
-3. During settling, wait for fresh verified main pixels. No preview FPS target
-   shortens exposure. Out-of-mode exposure/frame-duration requests are rejected,
-   as is manual exposure read back too short under the original tolerances.
-   Metadata, histogram and numbers update together. Manual AG also fixes the
-   displayed exposure. 0 restores automatic exposure while retaining fixed AG.
+3. The displayed frame retains its camera readback while a control change
+   is pending. FAST shows current lores frames as the requested setting takes
+   effect. VERIFIED waits for confirmed main frames. No preview fps target
+   shortens exposure. Requests outside the selected mode's limits are rejected.
+   Manual AG fixes exposure while 0 restores automatic exposure with fixed AG.
 4. Space/Enter captures a new verified still and enters REVIEW. `WYSIWYG deviation`
    marks an exceeded bound; T shows differences and sensor separation in ms.
    `camera.wysiwyg.sensor_delta_ns` equals still `sensor_timestamp_ns` minus
@@ -37,18 +37,19 @@ python3 apps/capture/rpi/cam-imgcheck.py --camera 0 --resolution 1280x720 --shut
    differences stay together even on deviation; brightness judgment uses pixels.
    Changing illumination or automatic controls can explain between-request
    differences. K freezes displayed EXP/AG/R/B gains before acceptance.
-5. LIVE S asks for P. P captures, compares with the displayed reference and saves,
-   then continues LIVE. REVIEW S saves the displayed request with its original
-   save region and selected rotation, without recapture. L returns to LIVE.
-   Q/Esc/window close exits after an active camera/save operation completes.
+5. LIVE S captures and saves a verified still. REVIEW S saves the displayed
+   still with its original save region and selected rotation. P pauses or resumes
+   LIVE. S in PAUSED saves the held display source and indicates its source
+   resolution. L returns to LIVE. Q/Esc/window close exits after an active
+   camera/save operation completes.
 
-Use `--preview-mode fast` or X (verified ↔ fast) for more responsive framing.
-Fast LIVE displays RGB lores and samples its histogram and statistics about five
-times per second. It shares the main field of view, so zoom, ROI and rotation
-retain their native coordinates. P or Space/Enter in fast LIVE first opens a
-verified main reference. Approve with Enter, Space or P to run the requested
-capture, or return to LIVE with L. The original verified capture and full main
-analysis also apply to `--once`.
+LIVE FAST is the default. X toggles LIVE VERIFIED and LIVE FAST. FAST samples
+lores histograms and statistics about five times per second while preserving
+native ROI coordinates. Space/Enter in FAST first opens a verified main
+reference. Enter or Space approves the still for review, S approves capture and
+save, and L returns to LIVE. FAST S captures immediately unless
+`--save-reference` requests an explicitly approved reference. The verified
+capture and full main analysis also apply to `--once`.
 
 `--save-reference` writes a matching `-reference.png` when a comparison frame
 exists: full main pixels without overlays. JSON records its name, SHA-256, sensor
@@ -56,13 +57,16 @@ timestamp and comparison region for later inspection.
 
 ## View and rotation
 
-The default two rows show LIVE/REVIEW, camera and **requested / actual** EXP/AG,
-then status/error, angle and help indicator. Wait for matching verified pixels
-and histogram after a control change.
+The footer groups the mode and measured display rate, **requested / camera**
+EXP/AG, status and common commands. Both the compact bar and expanded guide use
+16 px Inter Semibold key labels and Inter Regular action text with distinct gray levels. If the screen is small, Tab advances its
+pages or the pages of the measurement panel.
 
 | Key | Action | Startup option |
 |---|---|---|
-| X | Toggle the LIVE preview stream | `--preview-mode {verified,fast}`, default verified |
+| X | Toggle the LIVE preview stream | `--preview-mode {verified,fast}`, default fast |
+| P | Pause or resume LIVE | |
+| S | Save a new live still, the paused view or the reviewed still | |
 | R | Rotate 90° clockwise, returning after four presses | `--rotate {0,90,180,270}`, default 0 |
 | T | Toggle analysis rows and actual window height | `--analysis {show,hide}`, default hide |
 | ? | Toggle extended key guide | `--show-keys`, initially closed |
@@ -74,14 +78,16 @@ Analysis and metadata continue in the compact view.
 
 Mouse selection works on rotated full FOV or enlarged ROI. JSON/manual ROI,
 histograms and comparisons use native main coordinates. Saving crops the accepted
-still, then rotates PNG/JPEG pixels to the S/P save angle. Rotate in REVIEW and
+still, then rotates PNG/JPEG pixels to the selected save angle. Rotate in REVIEW and
 save again to retain the same still in another orientation, with a new numbered
 name. The optional full `-reference.png` uses that same save angle. Outputs contain
 image content without display overlays.
 
-`source_size` is native main width/height; `saved_xywh` is the pre-rotation save
-rectangle. `rotation_cw_degrees` specifies the angle and `saved_size` the written
-dimensions. A 321×241 ROI becomes 241×321 at 90°/270°.
+`source_size` describes the source stream. `saved_xywh` is the pre-rotation
+rectangle in `saved_xywh_space`. For a paused preview, `saved_native_xywh`
+also records the corresponding main coordinates. `rotation_cw_degrees`
+specifies the angle and `saved_size` the written dimensions. A 321×241 ROI
+becomes 241×321 at 90°/270°.
 `camera.presentation.rotate` records the capture-time display angle.
 
 ## White balance, focus and aperture
@@ -173,8 +179,8 @@ usage: cam-imgcheck.py [-h] [--version] [--list-cameras] [-i]
                        [--camera CAMERA | --camera-id CAMERA_ID] [-c CONFIG]
                        [--list-modes] [--sensor-mode SENSOR_MODE]
                        [--resolution WxH] [--shutter US | --ae] [--ag AG]
-                       [--awb | --awbgains R,B | --awb-lock] [--lock-controls]
-                       [--isp NAME=VALUE]
+                       [--awb | --awbgains R,B | --awb-lock]
+                       [--lock-controls] [--isp NAME=VALUE]
                        [--isp-select {Brightness,Contrast,Saturation,Sharpness,ExposureValue,Aperture}]
                        [--af-mode {manual,auto,continuous}]
                        [--lens-position D] [--af-lock] [--roi-file ROI_FILE]
@@ -192,7 +198,8 @@ usage: cam-imgcheck.py [-h] [--version] [--list-cameras] [-i]
                        [--number START] [--digits DIGITS] [--no-datetime]
                        [--format {png,jpg}] [--quality QUALITY]
                        [--save-reference] [--start-mode {live,review} |
-                       --no-live] [--ev-step EV_STEP] [--aperture F] [--once]
+                       --no-live] [--preview-mode {verified,fast}]
+                       [--ev-step EV_STEP] [--aperture F] [--once]
 
 Scientific Imaging: inspect and save verified still images from one CSI
 camera.
@@ -201,10 +208,11 @@ options:
   -h, --help            show this help message and exit
   --version             show program's version number and exit
   --list-cameras        list detected CSI cameras and exit (default: False)
-  -i, --interactive     prompt to select among matching cameras (default:
+  -i, --interactive     enable the selection menu on a terminal (also opened
+                        automatically for multiple CSI cameras) (default:
                         False)
-  --camera CAMERA       nonnegative reported Picamera2 index; auto-select only
-                        a single matching camera (default: None)
+  --camera CAMERA       nonnegative reported Picamera2 CSI index (default:
+                        None)
   --camera-id CAMERA_ID
                         exact Picamera2 Id (default: None)
   -c, --config CONFIG   explicit rpicam.json file; otherwise inherit from
@@ -221,8 +229,8 @@ options:
                         1..1000000 within mode range; otherwise
                         configuration/AE (default: None)
   --ae, --auto-exposure
-                        enable automatic exposure time; may combine with fixed
-                        AG (default: False)
+                        enable automatic exposure time; may combine with
+                        fixed AG (default: False)
   --ag AG               positive analogue gain multiplier within selected
                         camera limits; otherwise configuration or automatic
                         under AE (default: None)
@@ -233,8 +241,8 @@ options:
                         ColourGains range (default: None)
   --awb-lock            start AWB, freeze measured R/B gains and verify
                         manually (default: False)
-  --lock-controls       freeze measured exposure, AG and WB at startup (GUI K)
-                        (default: False)
+  --lock-controls       freeze measured exposure, AG and WB at startup (GUI
+                        K) (default: False)
   --isp NAME=VALUE      repeatable scalar within reported camera limits:
                         Brightness, Contrast, Saturation, Sharpness,
                         ExposureValue, Aperture (default: [])
@@ -248,8 +256,8 @@ options:
                         limits (default: None)
   --af-lock             single AF search and verified manual lens lock,
                         requires AF hardware (default: False)
-  --roi-file ROI_FILE   explicit native ROI JSON (default: C, P, GP) (default:
-                        None)
+  --roi-file ROI_FILE   explicit native ROI JSON (default: C, P, GP)
+                        (default: None)
   --roi-px X,Y,W,H      manual rectangle in main pixels: nonnegative x,y and
                         positive width,height within FOV (default: None)
   --roi-source {fov,json,manual}
@@ -263,11 +271,11 @@ options:
                         ROI (default: active)
   --low LOW             inclusive shadow threshold, 8-bit DN, 0 <= low < high
                         (default: 0)
-  --high HIGH           inclusive highlight threshold, 8-bit DN, low < high <=
-                        255 (default: 255)
+  --high HIGH           inclusive highlight threshold, 8-bit DN, low < high
+                        <= 255 (default: 255)
   --rotate {0,90,180,270}
-                        clockwise display and saved image rotation in degrees,
-                        after native ROI crop (default: 0)
+                        clockwise display and saved image rotation in
+                        degrees, after native ROI crop (default: 0)
   --analysis {show,hide}
                         initial visibility of detailed analysis text; metrics
                         are always computed (default: hide)
@@ -283,8 +291,8 @@ options:
                         histogram corner in displayed camera image (default:
                         bottom-right)
   --hist-mode {off,RGB,GRAY,RGB+GRAY}
-                        channel curves (GRAY is BGR2GRAY on encoded pixels) or
-                        hide (default: RGB+GRAY)
+                        channel curves (GRAY is BGR2GRAY on encoded pixels)
+                        or hide (default: RGB+GRAY)
   --histogram           show selected histogram channels (default: False)
   --hide-histogram      start with panel hidden; H restores selected channels
                         (default: False)
@@ -311,10 +319,13 @@ options:
   --start-mode {live,review}
                         initial GUI operating mode (default: live)
   --no-live             alias for --start-mode review (default: None)
+  --preview-mode {verified,fast}
+                        LIVE stream: settled main frames or lores with a
+                        separate histogram cadence (GUI X) (default: fast)
   --ev-step EV_STEP     EXP and AG keyboard step in EV, >0 and <=3 (default:
                         0.3333333333333333)
-  --aperture F          positive finite user-reported f-number (metadata only)
-                        (default: None)
+  --aperture F          positive finite user-reported f-number (metadata
+                        only) (default: None)
   --once                headless: capture and save one verified still
                         (default: False)
 ```

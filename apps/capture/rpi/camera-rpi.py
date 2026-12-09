@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Camera RPi v1.0: USB still-camera workflow with Picamera2 requests."""
+"""Camera RPi: still-camera workflow with Picamera2 requests."""
 from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime
+from functools import lru_cache
 import json
+import logging
 import math
+import os
 from pathlib import Path
 import sys
 import threading
 import time
+import traceback
 
 # Also supports importlib-based loading from outside this directory.
 HERE = Path(__file__).resolve().parent
@@ -22,9 +26,10 @@ from rpi_still_deps import common, defaults, roi, roi_camera as rc
 from rpi_still_deps import PreviewWindow, Reporter, crop_image, transform_image
 from rpi_still_backend import StillCapture
 import rpi_still_storage as storage
+from camera_shared.camera_preview import shortcut_panel
 from camera_shared.iso import iso_to_analogue_gain
 
-VERSION = '1.0'
+VERSION = '1.1.0'
 
 
 def positive(value):
@@ -61,7 +66,8 @@ def parser():
     p.add_argument('-f', '--force', action='store_true', help='archive replaced outputs before publishing replacements')
     p.add_argument('--once', action='store_true', help='one still, no GUI or prompts')
     p.add_argument('--absolute-paths', action='store_true')
-    p.add_argument('-v', '--verbose', action='store_true')
+    p.add_argument('-v', '--verbose', action='store_true', help='show resolved camera settings and stream configuration')
+    p.add_argument('--debug', action='store_true', help='include verbose output, camera logs and technical diagnostics')
     p.add_argument('--config', type=Path)
     p.add_argument('--camera', type=index, help='Picamera2 camera index, not a sensor-model assumption')
     p.add_argument('-n', '--camera-number', type=int, help='1-based entry in detected camera list')
@@ -107,6 +113,8 @@ def parser():
 def parse_args(argv=None):
     p = parser()
     args = p.parse_args(argv)
+    if args.debug:
+        args.verbose = True
     if args.iso is not None:
         try:
             args.gain = iso_to_analogue_gain(args.iso)
@@ -310,21 +318,64 @@ def saved_image(frame, settings, bounds):
     return transform_image(crop_image(frame, bounds), settings['transforms'], settings.get('geometry')).copy()
 
 
+def preview_bounds(bounds, full_resolution, shape):
+    if bounds is None:
+        return None
+    x, y, w, h = bounds
+    fw, fh = full_resolution
+    ph, pw = shape[:2]
+    x0, y0 = round(x * pw / fw), round(y * ph / fh)
+    x1, y1 = round((x+w) * pw / fw), round((y+h) * ph / fh)
+    x0, y0 = min(pw-1, x0), min(ph-1, y0)
+    x1, y1 = min(pw, max(x0+1, x1)), min(ph, max(y0+1, y1))
+    return x0, y0, x1-x0, y1-y0
+
+
 def preview_image(frame, settings, bounds, full_resolution, roi_view):
+    region = preview_bounds(bounds, full_resolution, frame.shape)
     image = frame.copy()
-    if bounds:
-        x, y, w, h = bounds
-        fw, fh = full_resolution
-        ph, pw = frame.shape[:2]
-        x0, y0 = round(x * pw / fw), round(y * ph / fh)
-        x1, y1 = round((x+w) * pw / fw), round((y+h) * ph / fh)
-        x0, y0 = min(pw-1, x0), min(ph-1, y0)
-        x1, y1 = min(pw, max(x0+1, x1)), min(ph, max(y0+1, y1))
+    if region:
+        x, y, w, h = region
         if roi_view:
-            image = image[y0:y1, x0:x1]
+            image = crop_image(image, region)
         else:
-            cv2.rectangle(image, (x0, y0), (x1-1, y1-1), (0, 220, 0), 1)
+            cv2.rectangle(image, (x, y), (x+w-1, y+h-1), (0, 220, 0), 1)
     return transform_image(image, settings['transforms'], settings.get('geometry'))
+
+
+def keyboard_sections(af_supported, paused=False):
+    controls = (('+ / -', 'Exposure'), ('.', '20 ms'), ('0', 'Auto exposure'),
+                ('W', 'White balance in terminal'))
+    if af_supported:
+        controls += (('A', 'Focus in terminal'),)
+    return (
+        ('Capture | PAUSED' if paused else 'Capture',
+         (('S', 'Save the live still or paused preview'), ('Space / Enter', 'Capture a new still'),
+          ('?', 'Hide help'), ('Q / Esc', 'Quit'))),
+        ('Preview', (('P', 'Pause / resume'), ('F', 'Fullscreen'), ('V', 'FOV / ROI'),
+                     ('R', 'Rotate'), ('G', 'Gray'), ('I', 'Inverse'), ('T', 'Status text'))),
+        ('Camera', controls),
+    )
+
+
+@lru_cache(maxsize=24)
+def fitted_keyboard_panel(width, height, sections, compact):
+    panel = shortcut_panel(width, sections, compact=compact)
+    if panel.shape[0] <= height:
+        return panel
+    scaled_width = max(1, round(width*height/panel.shape[0]))
+    fitted = cv2.resize(panel, (scaled_width,height), interpolation=cv2.INTER_AREA)
+    fitted.setflags(write=False)
+    return fitted
+
+
+def paint_keyboard(canvas, sections, *, compact):
+    height,width = canvas.shape[:2]
+    panel = fitted_keyboard_panel(width, height, sections, compact)
+    if not compact:
+        cv2.convertScaleAbs(canvas, dst=canvas, alpha=.42)
+    left = (width-panel.shape[1])//2
+    canvas[-panel.shape[0]:,left:left+panel.shape[1]] = panel
 
 
 def preview_window_size(image_size, screen):
@@ -489,13 +540,16 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
         session_id, directory, log = storage.create_session_paths(config['directory'], still, force=args.force)
         config['directory'] = directory
         report.attach(log)
-        report.write(f'Camera RPi {VERSION}: {camera}')
-        report.write('Config sources: '+', '.join(report.path(p) for p in config['sources']))
-        report.write('Resolved settings: '+json.dumps(json_safe(settings)))
+        width, height = config['resolution']
+        report.write(f'Camera RPi {VERSION} | {camera["model"]} #{camera["num"]} | {width}x{height} still')
         if args.verbose:
+            report.write('Config sources: '+', '.join(report.path(p) for p in config['sources']))
+            report.write('Resolved settings: '+json.dumps(json_safe(settings)))
             report.write('Sensor mode: '+json.dumps(json_safe(config['mode'])))
             report.write('CLI overrides: '+json.dumps(json_safe(config['overrides'])))
         configure_camera(cap, config, args, report)
+        if args.verbose:
+            report.write('Stream configuration: '+json.dumps(cap.actual_configuration))
         try:
             cap.start()
         except RuntimeError:
@@ -504,6 +558,10 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
             report.write('Startup focus failed; choose another focus setting in the terminal.')
             control_menu(cap, ord('a'), config, report)
         _, frame = cap.read()
+        frame_received = datetime.now().astimezone().isoformat(timespec='milliseconds')
+        report.write(cap.status_text() + f' | AG {cap.metadata.get("AnalogueGain")}')
+        if args.debug:
+            report.write('Initial frame metadata: '+json.dumps(json_safe(cap.metadata)))
         if args.interactive and cap.af_supported:
             control_menu(cap, ord('a'), config, report)
         update_settings(config, cap)
@@ -519,7 +577,8 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
             stem = f'rpicam-{session_id}_{number:0{still["digits"]}d}'
             csv_state = dict(filename=stem+'.csv', snapshot_file=stem+'.json', committed=False)
         if capture['preview']['enabled'] and not args.once:
-            window = window_factory('Camera RPi', fullscreen=capture['preview']['fullscreen'])
+            flags = cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO | cv2.WINDOW_GUI_NORMAL
+            window = window_factory('Camera RPi', fullscreen=capture['preview']['fullscreen'], flags=flags)
             # HighGUI can report a temporary 98x28 image area before mapping.
             window.minimum_image_size = (160, 120)
         if window is None and not args.once and not sys.stdin.isatty():
@@ -528,10 +587,15 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
         start_mono = time.monotonic()
         roi_view = bounds is not None and args.preview_view != 'fov'
         text = capture['preview']['text']
+        help_sections = {paused: keyboard_sections(cap.af_supported, paused) for paused in (False, True)}
         status = 'READY'
+        paused = show_help = False
+        dirty = True
         next_preview = 0.0
         window_aspect = None
-        report.write('Space/Enter capture; Q/Esc quit; V view; R rotate; T text; F fullscreen; G gray; I inverse; +/- exposure; . 20ms; 0 AE; W WB'+('; A focus' if cap.af_supported else ''))
+        display_size = None
+        if not args.once:
+            report.write('? help in preview | P pause/resume | S save | Space/Enter capture | Q/Esc quit')
 
         def acquire_and_write(number):
             with camera_lock:
@@ -545,6 +609,22 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
                 snapshot, name, meta = make_snapshot(config, camera, record, image, received, number,
                     session_id, log, started, start_mono, args, report)
             return write_shot(directory, image, snapshot, name, meta,
+                deepcopy(settings['image']), capture['artist'], args.force, csv_state)
+
+        def save_paused(number):
+            # The preview record belongs to this lores frame even after a
+            # subsequent camera control read or fresh still capture.
+            record = dict(cap.preview_record, sensor_mode=cap.sensor_mode,
+                          stream_configuration=cap.actual_configuration, pixel_source='lores')
+            region = preview_bounds(bounds, config['resolution'], frame.shape) if roi_view else None
+            image = saved_image(frame, settings, region)
+            snapshot, name, meta = make_snapshot(config, camera, record, image, frame_received, number,
+                session_id, log, started, start_mono, args, report)
+            snap = snapshot['session']
+            snap['capture'].update(pixel_source='paused-preview', preview_xywh=region)
+            if region is None:
+                snap['applied_roi'] = None
+            return executor.submit(write_shot, directory, image, snapshot, name, meta,
                 deepcopy(settings['image']), capture['artist'], args.force, csv_state)
 
         def render():
@@ -561,12 +641,23 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
                         else:
                             cv2.resizeWindow(window.name, *window.normal)
                     window_aspect = shown_size
-                lines = [status] if pending or status.startswith('ERROR') else []
-                if text:
-                    lines += [f'{number:0{still["digits"]}d} {status}', cap.status_text(),
+                lines = []
+                paused_label = f'PAUSED - preview {shown_size[0]}x{shown_size[1]}' if paused else None
+                if paused_label and not show_help:
+                    lines.append(paused_label)
+                if status != 'READY':
+                    lines.append(status)
+                if text and not show_help:
+                    lines += [f'Frame {number:0{still["digits"]}d}', cap.status_text(),
                               f'SAVE {"ROI" if bounds else "FOV"} | VIEW {"ROI" if roi_view else "FOV"} | R {settings["transforms"]["rotate"]}']
+                commands = (('?', 'Help'), ('P', 'Resume' if paused else 'Pause'),
+                            ('S', 'Save frozen preview' if paused else 'Capture & save'))
+                sections = help_sections[paused] if show_help else (('', commands),)
+                options = {}
+                if isinstance(window, PreviewWindow):
+                    options['overlay'] = lambda canvas: paint_keyboard(canvas, sections, compact=not show_help)
                 window.show(shown, lines,
-                            (0, 200, 255) if pending or status == 'SAVING' else None)
+                            (0, 200, 255) if pending or status == 'SAVING' else None, **options)
 
         while True:
             if pending is not None and pending.done():
@@ -584,6 +675,7 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
                         raise
                 finally:
                     pending = None
+                    dirty = True
                 if args.once:
                     break
                 if number >= 10**still['digits']:
@@ -595,9 +687,15 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
                     continue
                 key = 32
             elif window:
-                if time.monotonic() >= next_preview and camera_lock.acquire(blocking=False):
+                if isinstance(window, PreviewWindow):
+                    size = window.size()
+                    if size != display_size:
+                        display_size = size
+                        dirty = True
+                if not paused and time.monotonic() >= next_preview and camera_lock.acquire(blocking=False):
                     try:
                         _, frame = cap.read()
+                        frame_received = datetime.now().astimezone().isoformat(timespec='milliseconds')
                     except RuntimeError as exc:
                         status = 'ERROR: '+str(exc)
                         report.write(status)
@@ -605,7 +703,10 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
                     finally:
                         camera_lock.release()
                     next_preview = time.monotonic()+1/args.preview_fps
-                render()
+                    dirty = True
+                if dirty:
+                    render()
+                    dirty = False
                 key = cv2.waitKey(10) & 0xff
                 if window.is_closed():
                     break
@@ -617,16 +718,28 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
                 key = ord(command[0]) if command else 13
             if key in (27, ord('q'), ord('Q')):
                 break
+            if key == ord('?') and window:
+                show_help = not show_help
+                dirty = True
+                continue
+            if key in (ord('p'), ord('P')) and window:
+                paused = not paused
+                next_preview = 0.0
+                dirty = True
+                continue
             if pending is not None:
                 continue
-            if key in (32, 10, 13):
+            if key != 255:
+                dirty = True
+            if key in (32, 10, 13, ord('s'), ord('S')):
                 try:
                     storage.image_name(number, still, settings['image']['format'])
-                    status = 'SAVING'
+                    preview_save = paused and key in (ord('s'), ord('S'))
+                    status = 'SAVING PREVIEW' if preview_save else 'SAVING'
                     render()
                     if window:
                         cv2.waitKey(1)
-                    pending = executor.submit(acquire_and_write, number)
+                    pending = save_paused(number) if preview_save else executor.submit(acquire_and_write, number)
                 except (ValueError, RuntimeError, cv2.error) as exc:
                     failed = True
                     status = 'ERROR: '+str(exc)
@@ -693,6 +806,11 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
 
 def main(argv=None):
     args = parse_args(argv)
+    os.environ.setdefault('LIBCAMERA_LOG_LEVELS', '*:DEBUG' if args.debug else '*:WARN')
+    logger = logging.getLogger('picamera2')
+    logger.setLevel(logging.DEBUG if args.debug else logging.WARNING)
+    if args.debug and not logger.hasHandlers():
+        logger.addHandler(logging.StreamHandler())
     report = Reporter(absolute=args.absolute_paths)
     try:
         return run(args, report)
@@ -701,6 +819,8 @@ def main(argv=None):
         return 130
     except Exception as exc:
         report.write('ERROR: '+str(exc))
+        if args.debug:
+            traceback.print_exc()
         return 1
     finally:
         report.close()

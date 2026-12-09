@@ -29,6 +29,9 @@ def runtime_files():
         for name in names:
             component=Path(directory)/(name+'.py')
             yield USB/component,component
+    for name in ('Inter-Regular.otf', 'Inter-SemiBold.otf', 'OFL'):
+        component = Path('camera_shared/shortcut_fonts')/name
+        yield USB/component, component
     yield Path('apps/roi/editor/roi-camera-rpi.py'),Path('roi-camera-rpi.py')
     yield Path('apps/calibration/focus/roi-sharpness-rpi.py'),Path('roi-sharpness-rpi.py')
 

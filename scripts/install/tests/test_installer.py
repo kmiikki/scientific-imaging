@@ -33,7 +33,7 @@ class InstallerTests(unittest.TestCase):
         self.addCleanup(provision.stop)
         self.entries={'demo':dict(path='app/entry.py',rpi=False)}
 
-    def build(self,*args):
+    def build(self,*args,**kwargs):
         work=args[-1];src=work/'payload';src.mkdir()
         data=b'#!/usr/bin/env python3\nprint("demo")\n'
         (src/'entry.py').write_bytes(data)
@@ -73,8 +73,8 @@ class InstallerTests(unittest.TestCase):
     def test_changed_payload_with_same_app_version(self):
         self.python_step('install')
         original_build = self.build
-        def revised_build(*args):
-            profile, work = original_build(*args)
+        def revised_build(*args, **kwargs):
+            profile, work = original_build(*args, **kwargs)
             helper = work/'payload'/'defaults.txt'
             helper.write_bytes(b'new application defaults')
             profile['files'][helper.name] = hashlib.sha256(helper.read_bytes()).hexdigest()
@@ -119,7 +119,7 @@ class InstallerTests(unittest.TestCase):
         calls=[]
         args=['sci_apps.py','update','--target',str(self.target),'--app','cam-preview','--app','demo']
         entries=dict(self.entries,**{'cam-preview':dict(rpi=True,native=True)})
-        with patch.object(sys,'argv',args),patch.object(m,'ROOT',self.source),patch.object(m,'system',return_value='rpi'),patch.object(m,'catalog',return_value=entries),patch.object(m,'native_build',side_effect=ValueError('compiler failed')),patch.object(m,'dependencies',return_value=[]),patch.object(m,'python_component',side_effect=lambda *a:calls.append('demo')):
+        with patch.object(sys,'argv',args),patch.object(m,'ROOT',self.source),patch.object(m,'system',return_value='rpi'),patch.object(m,'catalog',return_value=entries),patch.object(m,'native_build',side_effect=ValueError('compiler failed')),patch.object(m,'dependencies',return_value=[]),patch.object(m,'python_component',side_effect=lambda *a, **kw:calls.append('demo')):
             self.assertEqual(m.main(),2)
         self.assertEqual(calls,['demo']);self.assertEqual(entry.read_bytes(),before)
         self.assertEqual(m.native_tree(self.target,m.owned(self.target,'cam-preview')),entry.parent.parent)
@@ -156,7 +156,7 @@ class InstallerTests(unittest.TestCase):
             return None
         self.a.action='update'
         for fail_save in (False,True):
-            with self.subTest(fail_save=fail_save),patch.object(m,'native_build',return_value=(self.source,'2')),patch.object(m,'native_capacity'),patch.object(m.subprocess,'run',side_effect=compile_fixture),patch.object(m.tempfile,'TemporaryDirectory',side_effect=temp),patch.object(m,'native_smoke',return_value={},side_effect=None if fail_save else [{},ValueError('loader failure')]),patch.object(m,'save',side_effect=OSError('registry failure') if fail_save else m.save):
+            with self.subTest(fail_save=fail_save),patch.object(m,'native_build',return_value=(self.source,'2')),patch.object(m,'native_capacity'),patch.object(m,'stream_build',side_effect=compile_fixture),patch.object(m.tempfile,'TemporaryDirectory',side_effect=temp),patch.object(m,'native_smoke',return_value={},side_effect=None if fail_save else [{},ValueError('loader failure')]),patch.object(m,'save',side_effect=OSError('registry failure') if fail_save else m.save):
                 with self.assertRaises((ValueError,OSError)):m.native_component(self.a,'rpi')
             self.assertEqual(entry.read_bytes(),previous)
             self.assertEqual((self.target/'bin-rpi/cam-preview').resolve(),entry)
@@ -396,7 +396,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_multiple_managed_apps_share_normal_entry_point(self):
         entries = dict(self.entries,other=dict(path='other.py',rpi=False))
-        def build(name,*args):
+        def build(name,*args,**kwargs):
             profile,source = self.build(name,*args)
             return dict(profile,name=name),source
         args = ['sci_apps.py','install','--target',str(self.target),'--all']

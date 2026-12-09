@@ -74,7 +74,9 @@ for helper in camera_common.py camera_rpi.py cli_input.py roi_common.py; do
     install -m 0644 "$source_root/shared/usb-tools/camera_tests_10/$helper" \
         "$install_root/rpi_preview/$helper"
 done
-rsync -a -m --include='*/' --include='*.py' --exclude='*' \
+rsync -a -m --include='*/' --include='*.py' \
+    --include='/shortcut_fonts/Inter-Regular.otf' --include='/shortcut_fonts/Inter-SemiBold.otf' \
+    --include='/shortcut_fonts/OFL' --exclude='*' \
     "$source_root/apps/capture/usb/camera_shared/" "$install_root/camera_shared/"
 rsync -a -m --include='*/' --include='*.py' --exclude='*' \
     "$source_root/apps/capture/usb/capture_common/" "$install_root/capture_common/"

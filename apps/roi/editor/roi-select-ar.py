@@ -28,12 +28,14 @@ The program uses roi_common.py for roi.json compatibility.
 
 from __future__ import annotations
 
+VERSION = "0.17.0"
+
 # Resolve shared helpers relative to the source/payload, including symlinked commands.
 if __name__ == "__main__":
     import sys
 
     if sys.argv[1:] == ["--version"]:
-        print("roi-select-ar.py 0.16")
+        print(f"roi-select-ar.py {VERSION}")
         raise SystemExit(0)
 
 from pathlib import Path as _ModulePath
@@ -68,8 +70,8 @@ except ImportError as exc:
 
 
 TOOL_NAME = "roi-select-ar.py"
-VERSION = "0.16"
 WINDOW_NAME = "ROI aspect-ratio selection"
+DEFAULT_STEPS = (1, 10)
 
 GUIDE_OFF = "off"
 GUIDE_THIRDS = "thirds"
@@ -155,6 +157,10 @@ ARROW_DOWN = {40, 2621440, 65364, 16777237}
 X11_RETURN = 0xFF0D
 X11_KP_ENTER = 0xFF8D
 X11_ESCAPE = 0xFF1B
+
+STEP_DOUBLE = {ord("+"), 0xFFAB, 0x6B0000}
+STEP_HALVE = {ord("-"), 0xFFAD, 0x6D0000}
+STEP_RESET = {ord("0"), 0xFFB0, 0x600000}
 
 
 class ARSelectError(ValueError):
@@ -308,9 +314,12 @@ def format_aspect_ratio(width: int, height: int) -> str:
     return f"{label} ({actual:.3f}, {deviation * 100:+.2f} %)"
 
 
-def ask_positive_even(label: str) -> int:
+def ask_positive_even(label: str, *, default: int | None = None) -> int:
+    prompt = label if default is None else f"{label} [{default}]"
     while True:
-        raw = input(f"{label}: ").strip()
+        raw = input(f"{prompt}: ").strip()
+        if not raw and default is not None:
+            return default
         try:
             value = int(raw)
         except ValueError:
@@ -1628,6 +1637,8 @@ def move_roi_gui(
     guide_mode = None
     guide_visible = False
     spiral_orientation = 0  # top-left initial orientation
+    small, large = DEFAULT_STEPS
+    step_limit = max(large, w, h)
 
     can_toggle_orientation = (
         mode in {"ar-crop", "resize"}
@@ -1641,6 +1652,7 @@ def move_roi_gui(
     print("-----------------------")
     print("Arrow keys    = move 1 px")
     print("Shift + arrow = move 10 px")
+    print("+ / - / 0    = double / halve / reset movement steps")
     print("S             = show/hide current composition guide")
     print("G             = cycle composition guide (Thirds/Phi/Spiral)")
     print("R             = rotate Golden spiral clockwise")
@@ -1653,23 +1665,34 @@ def move_roi_gui(
 
     try:
         while True:
-            cv2.imshow(
-                WINDOW_NAME,
-                render_movable_roi(
-                    preview,
-                    (x, y, rw, rh),
-                    scale,
-                    guide_mode if guide_visible else GUIDE_OFF,
-                    spiral_orientation,
-                ),
+            display = render_movable_roi(
+                preview, (x, y, rw, rh), scale,
+                guide_mode if guide_visible else GUIDE_OFF, spiral_orientation,
             )
+            dh, dw = display.shape[:2]
+            canvas = np.zeros((dh + 27, max(dw, 275), 3), dtype=np.uint8)
+            canvas[:dh, :dw] = display
+            cv2.putText(canvas, f"Steps {small} / {large} px   + / - / 0",
+                        (8, dh + 19), cv2.FONT_HERSHEY_SIMPLEX, .5,
+                        (240, 240, 240), 1, cv2.LINE_AA)
+            cv2.imshow(WINDOW_NAME, canvas)
             key = cv2.waitKeyEx(30)
             if key < 0:
                 continue
             if key_debug:
                 print_key_debug(key)
 
-            step = 10 if shift_pressed() else 1
+            if key_is(key, STEP_DOUBLE):
+                small, large = min(step_limit, small * 2), min(step_limit, large * 2)
+                continue
+            if key_is(key, STEP_HALVE):
+                small, large = max(1, small // 2), max(1, large // 2)
+                continue
+            if key_is(key, STEP_RESET):
+                small, large = DEFAULT_STEPS
+                continue
+
+            step = large if shift_pressed() else small
             old_roi = (x, y, rw, rh)
             moved = False
 
@@ -2032,8 +2055,8 @@ def acquire_reference(args):
         print(f"Aspect ratio:    {format_aspect_ratio(int(w), int(h))}")
         return image, int(w), int(h), reference, path
 
-    width = ask_positive_even("Generic image width")
-    height = ask_positive_even("Generic image height")
+    width = ask_positive_even("Generic image width", default=1920)
+    height = ask_positive_even("Generic image height", default=1080)
     image = create_generic_image(width, height)
     reference = f"generic-{width}x{height}"
     print(f"Generated generic image: {width}x{height}")

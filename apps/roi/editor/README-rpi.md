@@ -233,3 +233,19 @@ been validated here. Temperature neither accepts nor rejects LensPosition.
 [Libcamera SensorTemperature/AfMode](https://github.com/raspberrypi/libcamera/blob/main/src/libcamera/control_ids_core.yaml)
 defines internal sensor/module temperature with device-dependent range. Observed
 69°C/80°C values are not ambient operating-temperature specifications.
+
+## Aspect-ratio editor 0.17.0
+
+Run `roi-select-ar.py` and press Enter at the image prompt to generate a
+reference image. Enter at the width and height prompts accepts 1920 × 1080.
+Enter any positive even width and height for custom dimensions. Ctrl+C cancels.
+
+In the aspect-ratio crop and resize positioning window, arrows move by the
+small step and Shift+arrows use the large step. Both sizes appear below the
+image. Press **+** to double them, **-** to halve them with integer rounding
+down, or **0** to restore 1 and 10 pixels. The steps stay between one pixel and
+the larger image dimension, with room for the default 10 on small images.
+Changing a step leaves the ROI coordinates and size as they are. In Grid ROI
+mode, arrows still add or remove grid splits.
+
+![ROI movement steps on a generated 1920 × 1080 image](../../../docs/testing/phase1/roi-steps.png)

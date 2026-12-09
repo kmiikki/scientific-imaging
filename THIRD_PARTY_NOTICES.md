@@ -23,6 +23,7 @@ This does not grant rights to separately licensed external libraries or assets.
 |---|---|---|---|
 | `platform/raspberry-pi/cam-preview/rpicam-apps/` | Local fork of rpicam-apps 1.12.0; Raspberry Pi (Trading) Limited / Raspberry Pi Ltd and per-file contributors | BSD-2-Clause for source/resources covered by the upstream license, subject to differing per-file notices | Preserve [license.txt](platform/raspberry-pi/cam-preview/rpicam-apps/license.txt), copyright headers and disclaimer. Binary redistribution must reproduce the notice/conditions/disclaimer in accompanying material. Preserve local compatibility modifications. |
 | Upstream object-blur documentation/stage contributions | Per-file attribution includes Kletternaut, 2026 | Covered by the fork's source license unless the particular file states otherwise | Preserve all original attribution and notices; do not replace them with MIT. |
+| Inter Regular and Semibold OpenType fonts for camera keyboard panels | Inter 4.001 (`9221beed3`), The Inter Project Authors | SIL Open Font License 1.1 | The bundled fonts are subsets of the upstream static faces. Preserve the [included copyright and license](apps/capture/usb/camera_shared/shortcut_fonts/OFL) in both camera runtimes. [Upstream notice](https://github.com/rsms/inter/blob/master/LICENSE.txt) |
 
 The upstream `.clang-format` has an explicit **GPL-2.0-only** identifier. The BSD
 project label does not override it. The formatter configuration is retained with its identifier unchanged and the

@@ -2,25 +2,38 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import lru_cache
 import math
 import json
 from time import perf_counter_ns
 
 import cv2
 import numpy as np
-from camera_shared.camera_preview import crop_image, rotate_image
+from camera_shared.camera_preview import (
+    SHORTCUT_MARGIN, SHORTCUT_ROW_HEIGHT, crop_image, draw_shortcut_row,
+    rotate_image, screen_size, shortcut_rows,
+)
 from . import ISP_NAMES, VERSION
 from .regions import stream_rect
-from .review import analyze, set_isp
+from .review import analyze_patch, set_isp
 
 TITLE = f'cam-imgcheck {VERSION}'
 KEY_GUIDE = (
-    'Space / Enter   Capture still      S   Save reviewed still      P   Capture + save      L   Live      X   LIVE mode      Q / Esc   Quit',
-    'R   Rotate 90 CW      U   ROI source      V   ROI zoom      O   Reset ROI/view      B   Full field',
-    'T   Analysis text      H   Histogram      J   Channels      D   Background      Y   Corner      7 / 8   Opacity',
-    '+ / -   Exposure      E   Exact exposure      1 / 2   Gain      G   Exact gain      0   AE      K   Lock EXP/AG/WB',
-    'W   White balance (R enters gains)      F / C / M   AF single / continuous / lock      [ / ]   Lens',
-    'I   Select ISP control      , / .   Adjust ISP      Mouse drag   Manual ROI      ?   Close guide',
+    ('Capture and review', (
+        ('P', 'Pause / resume'), ('S', 'Save'), ('Space / Enter', 'Capture or approve'),
+        ('L', 'Live / cancel reference'), ('X', 'FAST / VERIFIED'), ('Q / Esc', 'Quit'),
+    )),
+    ('View and analysis', (
+        ('R', 'Rotate CW'), ('U', 'ROI source'), ('V', 'ROI view'), ('O', 'Reset'), ('B', 'Full field'),
+        ('Mouse drag', 'Manual ROI'), ('T', 'Analysis'), ('H', 'Histogram'), ('J', 'Channels'),
+        ('D', 'Histogram background'), ('Y', 'Corner'), ('7 / 8', 'Opacity'),
+    )),
+    ('Camera controls', (
+        ('+ / -', 'Exposure'), ('E', 'Exact shutter'), ('1 / 2', 'Gain'), ('G', 'Exact gain'),
+        ('0', 'Auto exposure'), ('K', 'Lock exposure, gain and WB'), ('W', 'White balance'),
+        ('F / C / M', 'AF single / continuous / lock'), ('[ / ]', 'Lens'),
+        ('I', 'Select ISP control'), (', / .', 'Adjust ISP'),
+    )),
 )
 
 
@@ -98,32 +111,15 @@ def histogram(display, metrics, mode, background, opacity, position):
     inset[painted]=ink[painted]
 
 
-def render(shot, region, roi_view, hist, metrics, status, args, *, mode='REVIEW', fps=None, selected_isp=None):
+def render(shot, region, roi_view, hist, metrics, status, args, *, mode='REVIEW', fps=None, selected_isp=None,
+           viewport=(1120, 660), page=0, requested=None):
     view = region if roi_view else None
     xywh = view.xywh if view else (0,0,*region.size)
     w,h = xywh[2:]
     portrait_turn = args.rotate in (90,270)
-    oriented_w,oriented_h = (h,w) if portrait_turn else (w,h)
-    scale = min(args.display_width/oriented_w, args.display_height/oriented_h)
-    width,height = max(1,round(oriented_w*scale)), max(1,round(oriented_h*scale))
-    mapping = ViewMap(xywh,width,height,args.rotate)
-    # Resize the native crop and its border together, then turn only the display copy.
-    scaled_w,scaled_h = (height,width) if portrait_turn else (width,height)
-    display = cv2.resize(crop_image(shot.image,stream_rect(xywh,region.size,shot.image.shape)),
-                         (scaled_w,scaled_h),
-                         interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_NEAREST)
-    if region.source != 'fov':
-        x,y,rw,rh = region.xywh
-        if roi_view:
-            first,last=(0,0),(scaled_w-1,scaled_h-1)
-        else:
-            first=(x*scaled_w//w,y*scaled_h//h)
-            last=(((x+rw)*scaled_w+w-1)//w-1,((y+rh)*scaled_h+h-1)//h-1)
-        cv2.rectangle(display,first,last,(255,255,0) if region.source=='json' else (0,255,0),1)
-    display=rotate_image(display,args.rotate)
     record=shot.camera_record
     md=record['frame_metadata']
-    exp=record['exposure']
+    exp=record['exposure'] if requested is None else requested
     def number(value, missing='--'):
         if value is None:
             return missing
@@ -135,28 +131,31 @@ def render(shot, region, roi_view, hist, metrics, status, args, *, mode='REVIEW'
     comparison=record.get('wysiwyg',{})
     if comparison.get('result')=='deviation':
         status=(status+'   WYSIWYG deviation').strip()
-    label = mode
-    if mode == 'LIVE':
-        label += f' {args.preview_mode.upper()}'
-    lines=[
-        f'{label}   {camera["model"]} #{camera["num"]}     EXP us  {exposure}     AG  {gain}     req / actual',
-        f'{status or "READY"}     {args.rotate} deg CW     ? keys',
-    ]
-    if args.analysis=='show' and metrics is not None:
+    if not status and record.get('controls_pending'):
+        status = 'Waiting for camera readback'
+    controls = f'EXP {exposure} us  |  AG {gain}  (requested / camera)'
+    if mode == 'PAUSED':
+        source = 'preview' if record.get('pixel_source') == 'lores' else 'main'
+        pw, ph = stream_rect(xywh, region.size, shot.image.shape)[2:]
+        status = f'{source} {pw}x{ph} px' + (f' | {status}' if status else '')
+    elif mode == 'REFERENCE':
+        status = status or 'Verified main reference ready for approval'
+    base, keys = status_rows(mode, camera, args.preview_mode, fps, controls, status, args.show_keys)
+    details = []
+    if not args.show_keys and args.analysis=='show' and metrics is not None:
         wb=record['white_balance']
         focus=record['af']
         target = (f'{shot.saved_area.source} {shot.saved_area.xywh}'
-                  if mode == 'REVIEW' and record['frame_role'] == 'still' else 'P: new still')
-        speed=f'   {fps:.2f} displayed fps' if fps is not None else ''
+                  if mode == 'REVIEW' and record['frame_role'] == 'still' else 'current view' if mode == 'PAUSED' else 'new still')
         sensor=record.get('sensor_mode',{})
-        lines.extend([
+        lines = [
             f'Analysis  {region.source} {region.xywh}   View  {"ROI" if roi_view else "FOV"}   Save  {target}',
-            f'Main  {region.size}   Sensor  {sensor.get("size")} {sensor.get("bit_depth")} bit{speed}',
+            f'Main  {region.size}   Sensor  {sensor.get("size")} {sensor.get("bit_depth")} bit   Rotation {args.rotate} deg',
             f'Y mean  FOV {shot.metrics["fov_bw_mean"]:.2f}   area {metrics["bw_mean"]:.2f}   Sharpness  {number(metrics["sharpness"])}   Clipped  {metrics["clipped_percent"]:.2f}%',
             f'AF  {focus.get("method")}   Lens D (req / actual)  {number(focus.get("requested_lens_position"))} / {number(md.get("LensPosition"))}   state {md.get("AfState")}   window {record["af_window"]["status"]}',
             f'WB  {wb["mode"]}   R/B (req / actual)  {wb.get("requested_colour_gains")} / {md.get("ColourGains")}',
             f'Digital gain  {number(md.get("DigitalGain"))}   f/ (operator) {args.aperture}   ISP  {selected_isp or "--"}  {record["isp_requested"].get(selected_isp)} / {md.get(selected_isp)}',
-        ])
+        ]
         for k,v in metrics['channel_levels'].items():
             lines.append(f'{k:4}  mean {v["mean"]:6.2f}   median {v["median"]:6.1f}   low {v["low_percent"]:.2f}%   high {v["high_percent"]:.2f}%   clip {v["clipped_percent"]:.2f}%')
         difference=comparison.get('absolute_differences',{})
@@ -169,36 +168,187 @@ def render(shot, region, roi_view, hist, metrics, status, args, *, mode='REVIEW'
                          ('unavailable' if gap is None else f'{gap / 1e6:.3f} ms'))
         if comparison.get('failed'):
             lines.append('Outside limits  '+', '.join(comparison['failed']))
-    if args.show_keys:
-        lines.extend(KEY_GUIDE)
+        details = [('Measurements', 'section'), *((line, 'text') for line in lines)]
+
+    oriented_w,oriented_h = (h,w) if portrait_turn else (w,h)
+    panel_w = min(viewport[0], max(min(viewport[0], 780), args.display_width))
+    panels = footer_panels(base, keys, details, panel_w, viewport[1], page, args.show_keys)
+    max_height = max(1, min(args.display_height, viewport[1] - footer_height(panels)))
+    scale = min(args.display_width/oriented_w, panel_w/oriented_w, max_height/oriented_h)
+    width,height = max(1,round(oriented_w*scale)), max(1,round(oriented_h*scale))
+    mapping = ViewMap(xywh,width,height,args.rotate)
+    scaled_w,scaled_h = (height,width) if portrait_turn else (width,height)
+    patch = crop_image(shot.image, stream_rect(xywh, region.size, shot.image.shape))
+    interpolation = cv2.INTER_AREA if scaled_w < patch.shape[1] or scaled_h < patch.shape[0] else cv2.INTER_NEAREST
+    display = cv2.resize(patch, (scaled_w,scaled_h), interpolation=interpolation)
+    if region.source != 'fov':
+        x,y,rw,rh = region.xywh
+        if roi_view:
+            first,last=(0,0),(scaled_w-1,scaled_h-1)
+        else:
+            first=(x*scaled_w//w,y*scaled_h//h)
+            last=(((x+rw)*scaled_w+w-1)//w-1,((y+rh)*scaled_h+h-1)//h-1)
+        cv2.rectangle(display,first,last,(255,255,0) if region.source=='json' else (0,255,0),1)
+    display=rotate_image(display,args.rotate)
     hist_mode = 'RGB+GRAY' if hist is True else hist
     if metrics is not None and hist_mode and hist_mode!='off':
         histogram(display,metrics,hist_mode,args.hist_background,args.hist_opacity,args.hist_position)
-    return with_footer(display,lines), mapping
+    return with_footer(display, panels, panel_w), mapping
 
 
-def with_footer(display,lines):
+FONT = cv2.FONT_HERSHEY_SIMPLEX
+PANEL_BG = (27, 24, 21)
+SECTION_BG = (43, 36, 31)
+MARGIN = SHORTCUT_MARGIN
+FONTS = {'title': (.66, 26, (221, 238, 139)), 'section': (.59, 27, (214, 224, 135)),
+         'text': (.48, 20, (234, 237, 239)), 'notice': (.49, 21, (111, 201, 255))}
+COMMAND_STYLES = ('keys', 'command')
+
+
+def status_rows(mode, camera, preview_mode, fps, controls, status, help_visible=False):
+    if mode == 'LIVE':
+        label = f'LIVE {preview_mode.upper()}'
+        description = 'Lores for aiming and tuning' if preview_mode == 'fast' else 'Main pixels with settled control readback'
+        cadence = f'   {fps:.1f} fps' if fps is not None else ''
+        switch = 'VERIFIED' if preview_mode == 'fast' else 'FAST'
+        keys = (('P', 'Pause'), ('S', 'Capture & save'), ('X', switch))
+    else:
+        label = 'STILL REVIEW' if mode == 'REVIEW' else mode
+        description = 'Review the displayed image'
+        cadence = ''
+        keys = {'PAUSED': (('P', 'Resume'), ('S', 'Save frozen view')),
+                'REFERENCE': (('Enter', 'Capture'), ('S', 'Capture & save'), ('L', 'Cancel')),
+                'REVIEW': (('S', 'Save reviewed still'), ('L', 'Live'))}[mode]
+    return ([(f'{label}   |   {camera["model"]} #{camera["num"]}{cadence}', 'title'),
+            (controls, 'text'),
+            (status or description, 'notice' if status else 'text')],
+            (('?', 'Hide help' if help_visible else 'Help'), *keys))
+
+
+@dataclass(frozen=True)
+class TextRun:
+    x: int
+    text: str
+
+
+def text_width(text, style):
+    return cv2.getTextSize(text, FONT, FONTS[style][0], 1)[0][0]
+
+
+def text_lines(line, style, available):
+    text = ''
+    for word in line.split():
+        trial = f'{text} {word}'.strip()
+        if text and text_width(trial, style) > available:
+            yield text
+            text = word
+        else:
+            text = trial
+        while text_width(text, style) > available and len(text) > 1:
+            split = len(text)-1
+            while split > 1 and text_width(text[:split], style) > available:
+                split -= 1
+            yield text[:split]
+            text = text[split:]
+    if text:
+        yield text
+
+
+def text_rows(lines, width):
+    return tuple((style, (TextRun(MARGIN, text),)) for line,style in lines
+                 for text in text_lines(line, style, width-2*MARGIN))
+
+
+@lru_cache(maxsize=32)
+def command_rows(commands, width, style='keys'):
+    return tuple((style, runs) for runs in shortcut_rows(commands, width))
+
+
+@lru_cache(maxsize=12)
+def help_rows(width):
+    rows = []
+    for title, commands in KEY_GUIDE:
+        rows.extend(text_rows([(title, 'section')], width))
+        rows.extend(command_rows(commands, width, 'command'))
+    return tuple(rows)
+
+
+def row_height(style):
+    return SHORTCUT_ROW_HEIGHT if style in COMMAND_STYLES else FONTS[style][1]
+
+
+def rows_height(rows):
+    return sum(row_height(style) for style, _ in rows)
+
+
+def draw_panel(width, rows):
+    panel = np.full((rows_height(rows),width,3),PANEL_BG,dtype=np.uint8)
+    y = 0
+    for style, runs in rows:
+        spacing = row_height(style)
+        if style in COMMAND_STYLES:
+            row = panel[y:y+spacing]
+            if style == 'keys':
+                row[:] = SECTION_BG
+            draw_shortcut_row(row, runs)
+        else:
+            scale, _, color = FONTS[style]
+            if style in ('title','section'):
+                panel[y:y+spacing] = SECTION_BG
+            for run in runs:
+                cv2.putText(panel,run.text,(run.x,y+spacing-6),FONT,scale,color,1,cv2.LINE_AA)
+        y += spacing
+    return panel
+
+
+@lru_cache(maxsize=24)
+def static_panel(width, rows):
+    panel = draw_panel(width, rows)
+    panel.setflags(write=False)
+    return panel
+
+
+def footer_panels(base, keys, details, width, height, page, show_help):
+    rows = text_rows(base, width)
+    compact = command_rows(keys, width)
+    extra = help_rows(width) if show_help else text_rows(details, width)
+    budget = height - min(160, height//3) - 8 - rows_height(rows) - rows_height(compact)
+    if extra and rows_height(extra) > budget:
+        page_size = max(1, (budget - SHORTCUT_ROW_HEIGHT) // max(row_height(style) for style, _ in extra))
+        pages = math.ceil(len(extra) / page_size)
+        page %= pages
+        extra = (extra[page*page_size:(page+1)*page_size]
+                 + command_rows((('Tab', f'Next page ({page+1}/{pages})'),), width))
+    panels = (draw_panel(width, rows), static_panel(width, compact))
+    if extra:
+        panels += (static_panel(width, extra) if show_help else draw_panel(width, extra),)
+    return panels
+
+
+def footer_height(panels):
+    return 8 + sum(panel.shape[0] for panel in panels)
+
+
+def with_footer(display, panels, panel_w):
     height,width=display.shape[:2]
-    # Size the footer from visible lines only. Keep portrait views compact.
-    font=cv2.FONT_HERSHEY_SIMPLEX
-    scales=[.60,.52]+[.46]*(len(lines)-2)
-    widths=[cv2.getTextSize(line,font,scale,1)[0][0] for line,scale in zip(lines,scales)]
-    panel_w=max(width,min(1120,max(widths)+16))
-    spacing = 22 if len(lines) <= 2 else 20
-    canvas=np.zeros((height+spacing*len(lines)+6,panel_w,3),np.uint8)
+    canvas=np.zeros((height+footer_height(panels),panel_w,3),np.uint8)
+    canvas[height:] = PANEL_BG
     canvas[:height,:width]=display
-    for i,(line,scale) in enumerate(zip(lines,scales)):
-        color=(125,210,255) if i==1 and ('ERROR' in line or 'deviation' in line) else (235,235,235)
-        cv2.putText(canvas,line,(7,height+17+i*spacing),font,scale,color,1,cv2.LINE_AA)
+    y = height+4
+    for panel in panels:
+        end = y+panel.shape[0]
+        canvas[y:end] = panel
+        y = end
     return canvas
 
 
-def control(cap, key):
+def control(cap, key, *, verify_exposure=True):
     if key in ('+','=','-'):
         cap.step_exposure(-1 if key=='-' else 1)
     elif key=='0':
         cap.set_exposure(None)
-        cap.read(record_preview=False)
+        if verify_exposure:
+            cap.read(record_preview=False)
     else:
         if not cap.af_supported:
             raise ValueError('Mechanical focus: camera has no AF controls')
@@ -218,20 +368,21 @@ def control(cap, key):
     return cap.status_text()
 
 
-def tune(session, key, shown, isp, value=None):
+def tune(session, key, shown, isp, value=None, *, fast=False):
     cap=session.cap
     md=shown.camera_record['frame_metadata']
     if key in ('+','=','-'):
         direction=-1 if key=='-' else 1
-        requested=round(md['ExposureTime']*2**(direction*session.args.ev_step))
+        observed=cap.manual_us or md['ExposureTime']
+        requested=round(observed*2**(direction*session.args.ev_step))
         lo,hi=cap.exposure_limits
         if not lo<=requested<=hi:
             raise ValueError(f'Exposure step requests {requested} us outside mode limits {lo}..{hi}')
-        cap.step_exposure(direction,ev=session.args.ev_step,observed_us=md['ExposureTime'])
+        cap.step_exposure(direction,ev=session.args.ev_step,observed_us=observed,verify=False)
     elif key=='exp':
         cap.set_exposure(value/1000)
     elif key in ('1','2','ag','k'):
-        gain=float(md['AnalogueGain'])
+        gain=float(cap.expected_gain if key in ('1','2') and cap.expected_gain is not None else md['AnalogueGain'])
         if key in ('1','2'):
             lo,hi=cap.gain_limits
             gain=min(hi,max(lo,gain*2**((1 if key=='2' else -1)*session.args.ev_step)))
@@ -262,8 +413,29 @@ def tune(session, key, shown, isp, value=None):
             value=max(lo,min(hi,round(current)+(1 if key=='.' else -1)))
         session.isp[isp]=set_isp(cap,isp,value)
     else:
-        control(cap,key)
-    return session.preview()
+        control(cap,key,verify_exposure=False)
+    return session.fast_preview() if fast else session.preview()
+
+
+def requested_update(key, shot, args, value):
+    """Provisional values for the footer before the camera worker can reply."""
+    exp = dict(shot.camera_record['exposure'])
+    md = shot.camera_record['frame_metadata']
+    if key in ('+', '=', '-'):
+        start = exp['requested_us'] or md.get('ExposureTime')
+        if start is not None:
+            exp['requested_us'] = round(start * 2**((-1 if key == '-' else 1)*args.ev_step))
+    elif key == 'exp':
+        exp['requested_us'] = value
+    elif key == '0':
+        exp['requested_us'] = None
+    elif key in ('1', '2'):
+        start = exp['requested_analogue_gain'] or md.get('AnalogueGain')
+        if start is not None:
+            exp['requested_analogue_gain'] = start * 2**((-1 if key == '1' else 1)*args.ev_step)
+    elif key == 'ag':
+        exp['requested_analogue_gain'] = value
+    return exp
 
 
 def run_gui(session):
@@ -282,16 +454,21 @@ def run_gui(session):
     status='Waiting for camera frame'
     dirty=True
     error_notice=''
-    request_label=f'EXP us  {session.cap.manual_us or "auto"} / ...     AG  {session.cap.fixed_gain or "auto"} / ...'
-    previous_display=None
+    requested=None
+    display_times=deque(maxlen=32)
     fps=None
+    page=0
     editor=None
     edit_text=''
     edit_reference=None
     skipped=0
     stopping=False
+    seen_visible=False
+    saved_until=0
     selected=[k for k in ISP_NAMES if k in session.cap.controls]
     isp=args.isp_select or (selected[0] if selected else None)
+    screen_w,screen_h = screen_size()
+    viewport = max(320, screen_w-24), max(300, screen_h-65)
 
     def mouse(event,x,y,flags,param):
         nonlocal anchor,mouse_rect
@@ -306,16 +483,16 @@ def run_gui(session):
             if original==mapping:
                 mouse_rect=mapping.drag(first,(x,y))
 
-    def submit(kind,fn,*params):
+    def submit(kind,fn,*params,**kwargs):
         nonlocal pending,action,started
         session.presentation.update(rotate=args.rotate,analysis=args.analysis,view='roi' if roi_view else 'fov',hist_visible=hist!='off',hist_mode=channels,
             hist_background=args.hist_background,hist_opacity=args.hist_opacity,hist_position=args.hist_position,
             isp_selected=isp,preview_mode=args.preview_mode)
         started=perf_counter_ns()
         action=kind
-        pending=pool.submit(fn,*params)
+        pending=pool.submit(fn,*params,**kwargs)
 
-    cv2.namedWindow(TITLE,cv2.WINDOW_AUTOSIZE)
+    cv2.namedWindow(TITLE,cv2.WINDOW_AUTOSIZE | cv2.WINDOW_GUI_NORMAL)
     try:
         cv2.setMouseCallback(TITLE,mouse)
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -328,7 +505,8 @@ def run_gui(session):
                     try:
                         result=pending.result()
                         if action in ('preview','tune','reference','still','new-save'):
-                            if action=='preview' and (queued or stopping or editor):
+                            if action in ('preview','tune') and (mode=='PAUSED' or stopping or
+                                                                 (action=='preview' and (queued or editor))):
                                 skipped+=1
                             else:
                                 shown=result
@@ -336,16 +514,18 @@ def run_gui(session):
                                 metrics=shown.metrics
                                 if action=='still':
                                     mode='REVIEW'
+                                    fps=None
                                 elif action=='new-save' and mode=='REFERENCE':
                                     mode='LIVE'
-                                status=('Verified main reference: Enter / Space / P approves, L cancels'
-                                        if action=='reference' else 'READY')
-                                exp=result.camera_record['exposure']
-                                request_label=f'EXP us  {exp["requested_us"] or "auto"} / ...     AG  {exp["requested_analogue_gain"] or "auto"} / ...'
+                                if action != 'preview' or perf_counter_ns() >= saved_until:
+                                    status=''
+                                if action=='tune':
+                                    requested=None
                                 if action!='preview':
                                     error_notice=''
                         elif action=='save':
                             status=f'Saved {result[0]}'
+                            saved_until=perf_counter_ns()+2_000_000_000
                             print(status,json.dumps(result[1]),flush=True)
                         elif action=='region':
                             status='AF region request updated'
@@ -354,7 +534,9 @@ def run_gui(session):
                         status=error_notice
                         print(status,flush=True)
                         if action in ('preview','tune'):
-                            mode='REVIEW'
+                            if mode != 'PAUSED':
+                                mode='REVIEW'
+                            requested=None
                         elif action=='reference':
                             mode='LIVE'
                         # A failed comparison/capture cannot publish the previous still as new.
@@ -369,36 +551,47 @@ def run_gui(session):
                     continue
                 if dirty:
                     t=perf_counter_ns()
-                    waiting=bool(queued and queued[0][0] in CAMERA_KEYS)
-                    if shown is not None and not waiting:
+                    if shown is not None:
                         canvas,mapping=render(shown,regions.active,roi_view,hist,metrics,
                             error_notice or status,args,mode=mode,selected_isp=isp,
-                            fps=fps if mode=='LIVE' else None)
+                            fps=fps if mode=='LIVE' else None,viewport=viewport,page=page,requested=requested)
                     else:
                         size=regions.active.xywh[2:] if roi_view else regions.size
                         w,h=size[::-1] if args.rotate in (90,270) else size
-                        scale=min(args.display_width/w,args.display_height/h)
+                        panel_w = min(viewport[0], max(min(viewport[0], 780), args.display_width))
+                        base, keys = status_rows(mode, session.cap.camera, args.preview_mode,
+                                                 None, '', error_notice or status, args.show_keys)
+                        panels = footer_panels(base, keys, [], panel_w, viewport[1], page, args.show_keys)
+                        scale=min(args.display_width/w, panel_w/w, args.display_height/h,
+                                  (viewport[1]-footer_height(panels))/h)
                         blank=np.zeros((max(1,round(h*scale)),max(1,round(w*scale)),3),np.uint8)
-                        camera=session.cap.camera
-                        message='Waiting for verified control update' if waiting else (error_notice or status)
-                        label=f'LIVE {args.preview_mode.upper()}' if mode=='LIVE' else mode
-                        canvas=with_footer(blank,[f'{label}   {camera["model"]} #{camera["num"]}     {request_label}',message])
+                        canvas=with_footer(blank,panels,panel_w)
                         mapping=None
                     if editor:
-                        prompt=('White balance: A auto | K lock displayed R,B | R enter R,B | Esc return'
-                                if editor=='menu' else f'{editor} > {edit_text}_    Enter apply | Backspace | Esc cancel')
-                        cv2.rectangle(canvas,(0,0),(canvas.shape[1]-1,44),(20,20,20),-1)
-                        cv2.putText(canvas,prompt,(8,29),cv2.FONT_HERSHEY_SIMPLEX,.58,(250,250,250),1)
+                        if editor=='menu':
+                            prompt='White balance'
+                            keys=(('A','Auto'), ('K','Lock displayed gains'), ('R','Enter gains'), ('Esc','Return'))
+                        else:
+                            prompt=f'{editor} > {edit_text}_'
+                            keys=(('Enter','Apply'), ('Backspace','Delete'), ('Esc','Cancel'))
+                        panel_w = canvas.shape[1]
+                        panels = (draw_panel(panel_w, text_rows([(prompt,'notice')], panel_w)),
+                                  static_panel(panel_w, command_rows(keys, panel_w)))
+                        help_panel=with_footer(canvas[:0], panels, panel_w)
+                        canvas[:len(help_panel)] = help_panel
                     cv2.imshow(TITLE,canvas)
                     rendered=perf_counter_ns()
                     display_ns=rendered-t
                     dirty=False
                 t=perf_counter_ns()
-                code=cv2.waitKey(15)
+                code=cv2.waitKey(10)
                 now=perf_counter_ns()
                 if fresh in ('preview','tune'):
-                    fps=1e9/(rendered-previous_display) if previous_display is not None else None
-                    previous_display=rendered
+                    display_times.append(rendered)
+                    while len(display_times)>2 and rendered-display_times[0] > 1_500_000_000:
+                        display_times.popleft()
+                    elapsed=rendered-display_times[0]
+                    fps=1e9*(len(display_times)-1)/elapsed if elapsed else None
                     session.preview_timing=dict(shown.timing,display_ns=display_ns,gui_event_ns=now-t,
                         cycle_ns=now-started,display_fps=fps,discarded_completed=skipped,
                         preview_stream=shown.camera_record.get('pixel_source','main'))
@@ -458,7 +651,9 @@ def run_gui(session):
                     code=-1
                     dirty=True
                 try:
-                    closing=code in (27,ord('q'),ord('Q')) or cv2.getWindowProperty(TITLE,cv2.WND_PROP_VISIBLE)<1
+                    visible=cv2.getWindowProperty(TITLE,cv2.WND_PROP_VISIBLE)
+                    seen_visible |= visible > 0
+                    closing=code in (27,ord('q'),ord('Q')) or (visible == 0 and seen_visible)
                 except cv2.error:
                     closing=True
                 if closing:
@@ -480,14 +675,33 @@ def run_gui(session):
                     mouse_rect=None
                 else:
                     command=(key,shown) if key else None
-                    if key == 's' and mode == 'LIVE':
-                        error_notice = 'LIVE: press P to capture and save a new still.'
+                    if key == '?' and shown is not None:
+                        args.show_keys=not args.show_keys
+                        page=0
                         dirty = True
                         command = None
+                    elif key == '\t':
+                        page+=1
+                        dirty=True
+                        command=None
+                    elif key == 'p' and mode in ('LIVE','PAUSED') and shown is not None:
+                        mode='PAUSED' if mode=='LIVE' else 'LIVE'
+                        display_times.clear()
+                        fps=None
+                        error_notice=status=''
+                        requested=None
+                        anchor=None
+                        dirty=True
+                        command=None
                 if command:
                     if len(queued)<12:
                         queued.append(command)
                         if command[0] in CAMERA_KEYS:
+                            source,value=command[1] if isinstance(command[1],tuple) else (command[1],None)
+                            if source is not None and mode == 'LIVE':
+                                requested=requested_update(command[0],source,args,value)
+                                error_notice=''
+                                status='Updating camera controls'
                             dirty=True
                     else:
                         status='Input queue full; wait for pending action'
@@ -497,7 +711,7 @@ def run_gui(session):
                 if queued:
                     key,payload=queued.popleft()
                     try:
-                        if mode=='REFERENCE' and key not in ('l',' ','\r','\n','p'):
+                        if mode=='REFERENCE' and key not in ('l',' ','\r','\n','s'):
                             continue
                         if key in ('u','o','b','mouse'):
                             if key=='mouse':
@@ -512,8 +726,9 @@ def run_gui(session):
                             if regions.active.source=='fov':
                                 roi_view=False
                             if shown:
-                                metrics=(None if shown.camera_record.get('pixel_source')=='lores'
-                                         else analyze(shown.image,regions.active,args.low,args.high))
+                                region=regions.active
+                                patch=crop_image(shown.image,stream_rect(region.xywh,region.size,shown.image.shape))
+                                metrics=analyze_patch(patch,args.low,args.high)
                             if session.cap.af_supported:
                                 submit('region',session.apply_af_region)
                         elif key=='r':
@@ -521,19 +736,20 @@ def run_gui(session):
                             anchor=None
                         elif key=='t':
                             args.analysis='hide' if args.analysis=='show' else 'show'
-                        elif key=='?':
-                            args.show_keys=not args.show_keys
+                            page=0
                         elif key=='l':
                             mode='LIVE'
                             shown=mapping=None
-                            previous_display=fps=None
+                            display_times.clear()
+                            fps=None
                             status='Waiting for LIVE frame'
                             error_notice=''
                         elif key=='x':
                             args.preview_mode='fast' if args.preview_mode=='verified' else 'verified'
                             if mode=='LIVE':
                                 shown=mapping=None
-                                previous_display=fps=None
+                                display_times.clear()
+                                fps=None
                                 status='Waiting for LIVE frame'
                                 error_notice=''
                             else:
@@ -553,31 +769,39 @@ def run_gui(session):
                             args.hist_position=CORNERS[(CORNERS.index(args.hist_position)+1)%len(CORNERS)]
                         elif key in ('7','8'):
                             args.hist_opacity=max(0,min(100,args.hist_opacity+(5 if key=='8' else -5)))
-                        elif key in (' ','\r','\n','p'):
+                        elif key in (' ','\r','\n') or (key=='s' and mode in ('LIVE','REFERENCE')):
                             if payload is None and mode in ('LIVE','REFERENCE'):
                                 raise ValueError('Wait until the camera frame is displayed')
                             if payload is not shown:
                                 raise ValueError('Displayed reference changed; approve the current frame again')
-                            kind='new-save' if key=='p' else 'still'
-                            if mode=='LIVE' and args.preview_mode=='fast':
+                            kind='new-save' if key=='s' else 'still'
+                            if mode=='LIVE' and args.preview_mode=='fast' and (kind=='still' or args.save_reference):
                                 reference_action=kind
                                 mode='REFERENCE'
                                 shown=mapping=None
-                                previous_display=fps=None
+                                display_times.clear()
+                                fps=None
                                 submit('reference',session.preview)
                                 status='Acquiring verified main reference'
                             else:
-                                submit(reference_action if mode=='REFERENCE' else kind,session.take,payload)
+                                reference = payload if payload is not None and payload.camera_record['pixel_source']=='main' else None
+                                kind = reference_action if mode=='REFERENCE' and key!='s' else kind
+                                submit(kind, session.take, reference)
                                 status='Waiting for verified still'
                             error_notice=''
                         elif key=='s':
-                            if mode != 'REVIEW':
-                                raise ValueError('LIVE: press P to capture and save a new still.')
-                            if payload is None or payload is not shown or payload.camera_record['frame_role'] != 'still':
-                                raise ValueError('Wait for a reviewed still before saving.')
-                            status='SAVING'
+                            if payload is None or payload is not shown:
+                                raise ValueError('Wait for a displayed frame before saving.')
+                            if mode=='PAUSED':
+                                source = 'preview' if payload.camera_record['pixel_source']=='lores' else 'main frame'
+                                status=f'Saving frozen {source}'
+                                submit('save',session.save_paused,payload,regions.active,roi_view,args.rotate)
+                            elif payload.camera_record['frame_role']=='still':
+                                status='Saving reviewed still'
+                                submit('save',session.save,payload,args.rotate)
+                            else:
+                                raise ValueError('Capture a reviewed still or pause the preview before saving.')
                             error_notice=''
-                            submit('save',session.save,payload,args.rotate)
                         elif key=='i' and selected:
                             isp=selected[(selected.index(isp)+1)%len(selected)]
                         elif key in ('e','g','w') and not isinstance(payload,tuple):
@@ -593,27 +817,19 @@ def run_gui(session):
                                 source,value=payload
                             if shown is None:
                                 raise ValueError('Wait for a verified frame')
-                            submit('tune',tune,session,key,source,isp,value)
+                            fast=args.preview_mode=='fast'
+                            if mode=='PAUSED':
+                                raise ValueError('Resume live preview to change camera controls')
+                            requested=requested_update(key,source,args,value)
+                            submit('tune',tune,session,key,source,isp,value,fast=fast)
                             error_notice=''
-                            shown=mapping=None
                             mode='LIVE'
-                            previous_display=None
-                            md=source.camera_record['frame_metadata']
-                            requested=value
-                            if key in ('+','=','-'):
-                                requested=round(md['ExposureTime']*2**((-1 if key=='-' else 1)*args.ev_step))
-                            elif key in ('1','2'):
-                                requested=md['AnalogueGain']*2**((-1 if key=='1' else 1)*args.ev_step)
-                            label='EXP us' if key in ('+','=','-','exp') else 'AG' if key in ('1','2','ag') else key
-                            exp=source.camera_record['exposure']
-                            e=requested if label=='EXP us' else exp['requested_us']
-                            g=requested if label=='AG' else exp['requested_analogue_gain']
-                            request_label=f'EXP us  {e or "auto"} / ...     AG  {g or "auto"} / ...'
-                            status=f'Settling {label}: requested {requested}; actual pending'
+                            status='Updating camera controls' if fast else 'Settling and verifying camera controls'
                     except (ValueError,RuntimeError,OSError) as exc:
                         error_notice=f'ERROR: {exc}'
                         print(error_notice,flush=True)
                         status=error_notice
+                        requested=None
                     dirty=True
                 elif mode=='LIVE' and not editor:
                     submit('preview',session.fast_preview if args.preview_mode=='fast' else session.preview)

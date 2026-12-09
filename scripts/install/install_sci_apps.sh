@@ -123,7 +123,6 @@ done
 stage=$(mktemp -d -- "$target/lib/.install-$name.XXXXXXXX")
 payload stage "$stage/$release" "$stage/shebang.json"
 tool=(/usr/bin/python3 -IB "$here/../tools/set-python-shebang.py" --manifest "$stage/shebang.json" --target "$stage/$release")
-"${tool[@]}" --dry-run
 "${tool[@]}" --apply --non-interactive --approved-profile "$name"
 payload verify "$stage/$release"
 published=1

@@ -1,4 +1,4 @@
-# Camera RPi v1.0
+# Camera RPi v1.1.0
 
 Picamera2 still camera for Raspberry Pi 5, based on USB camera v0.3.6. Import,
 --help and mocked software tests do not open a camera.
@@ -16,8 +16,9 @@ create_still_configuration uses main RGB888 at the requested still resolution
 (BGR NumPy/OpenCV order), RGB888 lores preview up to default width 960, queue=False,
 four buffer sets and the reported sensor mode/bit depth. RGB lores requires Pi 5.
 Preview uses main FOV (preserve_ar=False); two-pixel alignment is accounted for in
-ROI display coordinates. Saved pixels/metadata are copied from **one main request**,
-never an enlarged preview, and the request is released on error too.
+ROI display coordinates. A live still uses pixels and metadata from **one main
+request**. The paused Save action uses the held lores request. Each request is
+released on error too.
 
 Main stays at still resolution for the session, avoiding mode-switch control/FOV
 changes. Preview rate depends on full mode and exposure. Resolution cannot exceed
@@ -47,7 +48,7 @@ and relative outputs remain WD-based. See the
 | Session | -o/--output-dir DIR, -d/--datetime-dir, -N/--name NAME, --prefix TEXT, --digits 1..6, --start NUMBER, -f/--force |
 | Metadata | --csv/--no-csv (per-image JSON default), --absolute-paths |
 | Preview | --preview, --preview-width 64..3840, --preview-fps 1..30, --preview-view follow/roi/fov, --fullscreen, --text |
-| Operation | --once, -i/--interactive, --config FILE, -v/--verbose, --help, --version |
+| Operation | --once, -i/--interactive, --config FILE, -v/--verbose, --debug, --help, --version |
 
 Boolean options have --no- forms. Defaults: JPEG quality 90, four-digit numbering
 from 0001, no prefix/datetime directory, preview/text/AE/AWB on, subject to baseline
@@ -67,7 +68,10 @@ format/quality/Artist/metadata and then AF if supported. A/W also work without -
 
 | Key | Action |
 |---|---|
-| Space / Enter | New still |
+| ? | Show or hide the keyboard guide inside the window |
+| P | Pause the displayed preview or resume with a current frame |
+| S | Save a new main still in live mode or the frozen preview in paused mode |
+| Space / Enter | Capture and save a new main still, including during pause |
 | Esc / Q | Ordered exit |
 | V | Preview-only ROI/FOV |
 | R | 0→90→180→270° |
@@ -77,6 +81,20 @@ format/quality/Artist/metadata and then AF if supported. A/W also work without -
 | . / 0 | Manual 20 ms if supported / AE |
 | A / W | Supported-camera AF / WB terminal menu |
 
+PAUSED shows the source dimensions of the held view. Saving it preserves the
+displayed FOV or ROI, rotation and image transforms, using lores pixels without
+the help, status text or ROI border. The JSON marks the capture as
+`paused-preview` and uses the frozen request's timestamp and metadata. The
+sensor stays configured for main and lores, so resuming requires only a current
+frame. Use Space/Enter whenever a main-resolution still is needed.
+
+![Keyboard guide in Camera RPi using synthetic camera pixels](../../../../docs/testing/phase1/camera-rpi-help.png)
+
+The compact bar and guide use 16 px Inter Semibold key labels (`#E8E8E8`) and
+Inter Regular action text (`#B8B8B8`). The installation includes both font faces
+and their license. Pillow with FreeType renders the panels.
+[Keyboard comparison at normal window sizes](../../../../docs/testing/PHASE_1_ACCEPTANCE.md#visual-comparison-for-the-operator)
+
 A/W use the invoking interactive terminal, then return focus to preview. For SSH,
 use a verified authorized display session; reuse its DISPLAY/XAUTHORITY values.
 A generic XAUTHORITY="$HOME/.Xauthority" is valid only when that file actually
@@ -84,6 +102,18 @@ belongs to the active session. An environment assignment alone does not verify G
 No-preview uses terminal keys. Invalid menu input is handled; AF restore reapplies
 and verifies the previous observed position. WB error restores/verifies prior
 state. Diagnostics remain in the session log.
+
+## Terminal output
+
+| Level | Output |
+|---|---|
+| Default | Program version, camera, selected still size, exposure, gain, white balance, focus, shortcuts, save results, warnings and errors |
+| `-v` / `--verbose` | Resolved settings, configuration sources, sensor and stream configuration and CLI overrides |
+| `--debug` | Verbose output, initial metadata, technical exceptions and debug logs from Picamera2 and libcamera |
+
+Camera RPi sets the libcamera log level for its own process. WARN is the
+ordinary threshold. `--debug` selects DEBUG. An explicit inherited
+`LIBCAMERA_LOG_LEVELS` takes precedence for libcamera.
 
 ## AF and WB
 
@@ -107,9 +137,10 @@ ROI JSON v1.0 remains. Automatic lookup covers WD and two parents. Explicit --ro
 overrides automatic/embedded ROI; --fov overrides all; use_roi=false disables
 automatic lookup but explicit --roi wins. Equal-size ROI uses absolute coordinates;
 another equal-aspect resolution uses shared relative/parity rules. Different aspect
-ratios fail. Crop precedes rotation/flips/grayscale/inverse. **V does not change
-saved content.** ROI must match optical FOV; JSON alone cannot prove sensor-mode/
-ScalerCrop equivalence across captures.
+ratios fail. Crop precedes rotation/flips/grayscale/inverse. V selects the view
+used by a paused preview save. A new still uses the configured capture ROI.
+ROI must match optical FOV. The full sensor mode and crop are needed to prove
+equivalence across captures.
 
 rpicam.json schema 2.0 (and reader-supported legacy version) retains general,
 defaults, cameras, capture. Inheritance goes farthest parent→WD; --config selects

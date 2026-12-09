@@ -1,5 +1,18 @@
 # Cam-imgcheck version history
 
+## SPi 0.2.0 · PENDING ACCEPTANCE
+
+- LIVE FAST starts by default. X toggles verified main and lores, and the footer
+  displays frame rate and requested/reported camera settings.
+- FAST adjusts exposure without waiting for a full main capture and analysis.
+  Stills continue to use fresh, settled main frames.
+- P pauses and resumes. S saves according to the selected live, paused or review
+  state. Space/Enter retains the verified capture and approval workflow.
+- The compact bar and grouped guide use 16 px Inter Semibold key labels
+  and Inter Regular action text. Distinct gray levels help identify the labels.
+  Glyphs fit the existing text slots and line breaks. The guide reuses its
+  bitmap across camera frames.
+
 ## SPi 0.1.4, 2026-12-01
 
 - CSI camera selection excludes USB/UVC devices and keeps the Picamera2 indices.

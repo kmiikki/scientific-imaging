@@ -1,5 +1,8 @@
 """Pixel transforms and display-only fitting shared by USB camera programs."""
 from __future__ import annotations
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 import cv2
 import textwrap
 import time
@@ -66,6 +69,143 @@ def screen_size():
         return 1280, 720
 
 
+SHORTCUT_MARGIN = 14
+SHORTCUT_GAP = 44
+SHORTCUT_ROW_HEIGHT = 31
+SHORTCUT_BG = (29, 25, 22)
+SHORTCUT_HEADING_BG = (43, 36, 31)
+SHORTCUT_HEADING_INK = (214, 224, 135)
+SHORTCUT_KEY_INK = (232, 232, 232)
+SHORTCUT_ACTION_INK = (184, 184, 184)
+_SHORTCUT_FONTS = Path(__file__).with_name('shortcut_fonts')
+# Keep the existing horizontal advances and wraps for the command layout.
+_KEY_ADVANCE = (cv2.FONT_HERSHEY_DUPLEX, .66, 2)
+_ACTION_ADVANCE = (cv2.FONT_HERSHEY_SIMPLEX, .57, 1)
+
+
+@dataclass(frozen=True)
+class ShortcutRun:
+    x: int
+    text: str
+    key: bool = False
+
+
+def shortcut_width(text, key=False):
+    return cv2.getTextSize(text, *(_KEY_ADVANCE if key else _ACTION_ADVANCE))[0][0]
+
+
+def _shortcut_lines(text, width, key=False):
+    line = ''
+    for word in text.split():
+        candidate = f'{line} {word}'.strip()
+        if line and shortcut_width(candidate, key) > width:
+            yield line
+            line = word
+        else:
+            line = candidate
+        while len(line) > 1 and shortcut_width(line, key) > width:
+            end = len(line)-1
+            while end > 1 and shortcut_width(line[:end], key) > width:
+                end -= 1
+            yield line[:end]
+            line = line[end:]
+    if line:
+        yield line
+
+
+@lru_cache(maxsize=48)
+def shortcut_rows(commands, width):
+    """Allocate the established text slots for key and action pairs."""
+    rows = []
+    runs = []
+    x = SHORTCUT_MARGIN
+    right = width - SHORTCUT_MARGIN
+    content = right - SHORTCUT_MARGIN
+    for key, action in commands:
+        key_gap = shortcut_width(key, True) + 11
+        extent = key_gap + shortcut_width(action)
+        if runs and x+extent > right:
+            rows.append(tuple(runs))
+            runs = []
+            x = SHORTCUT_MARGIN
+        if content-key_gap < shortcut_width('MM'):
+            rows.extend((ShortcutRun(SHORTCUT_MARGIN,line,True),)
+                        for line in _shortcut_lines(key, content, True))
+            rows.extend((ShortcutRun(SHORTCUT_MARGIN,line),)
+                        for line in _shortcut_lines(action, content))
+            continue
+        action_x = x+key_gap
+        lines = list(_shortcut_lines(action, right-action_x))
+        runs.extend((ShortcutRun(x,key,True), ShortcutRun(action_x,lines[0])))
+        for line in lines[1:]:
+            rows.append(tuple(runs))
+            runs = [ShortcutRun(action_x,line)]
+        x = action_x + shortcut_width(lines[-1]) + SHORTCUT_GAP
+    if runs:
+        rows.append(tuple(runs))
+    return tuple(rows)
+
+
+@lru_cache(maxsize=2)
+def _shortcut_font(key):
+    # Pillow is required only by applications that use the keyboard panels.
+    from PIL import ImageFont
+
+    name = 'Inter-SemiBold.otf' if key else 'Inter-Regular.otf'
+    return ImageFont.truetype(_SHORTCUT_FONTS/name, 16, layout_engine=ImageFont.Layout.BASIC)
+
+
+@lru_cache(maxsize=256)
+def _shortcut_mask(text, key):
+    glyphs, (left, top) = _shortcut_font(key).getmask2(text, mode='L', anchor='ls')
+    width, height = glyphs.size
+    alpha = np.asarray(glyphs, dtype=np.uint8).reshape(height, width)
+    # Fit the measured glyphs within their allotted advance. Keep the
+    # baseline and pixel height, including when a row wraps at a narrow width.
+    left = max(0, left)
+    available = shortcut_width(text, key) - left
+    if height and width > available:
+        alpha = cv2.resize(alpha, (available, height), interpolation=cv2.INTER_AREA)
+    return alpha.astype(np.uint16)[:, :, None], left, top
+
+
+def draw_shortcut_row(panel, runs):
+    height = panel.shape[0]
+    key_ink, action_ink = np.asarray((SHORTCUT_KEY_INK, SHORTCUT_ACTION_INK), dtype=np.uint16)
+    for run in runs:
+        if run.key and run.x > SHORTCUT_MARGIN:
+            divider = run.x - SHORTCUT_GAP//2
+            cv2.line(panel, (divider,7), (divider,height-8), (76, 69, 63), 1, cv2.LINE_AA)
+        alpha, left, top = _shortcut_mask(run.text, run.key)
+        y = height - 8 + top
+        x = run.x + left
+        pixels = panel[y:y+alpha.shape[0], x:x+alpha.shape[1]]
+        ink = key_ink if run.key else action_ink
+        pixels[:] = (pixels*(255-alpha) + ink*alpha + 127)//255
+
+
+@lru_cache(maxsize=24)
+def shortcut_panel(width, sections, *, compact=False):
+    """Return a read-only keyboard panel at display-pixel resolution."""
+    layout = [(title, shortcut_rows(commands, width)) for title, commands in sections]
+    height = 8 + sum(27*bool(title) + SHORTCUT_ROW_HEIGHT*len(rows) for title, rows in layout)
+    background = SHORTCUT_HEADING_BG if compact else SHORTCUT_BG
+    panel = np.full((height,width,3), background, dtype=np.uint8)
+    y = 4
+    for title, rows in layout:
+        if title:
+            panel[y:y+27] = SHORTCUT_HEADING_BG
+            cv2.putText(panel,title,(SHORTCUT_MARGIN,y+20),cv2.FONT_HERSHEY_SIMPLEX,
+                        .63,SHORTCUT_HEADING_INK,1,cv2.LINE_AA)
+            y += 27
+        for row in rows:
+            end = y+SHORTCUT_ROW_HEIGHT
+            draw_shortcut_row(panel[y:end], row)
+            y = end
+    panel.setflags(write=False)
+    return panel
+
+
 class PreviewWindow:
     def __init__(self, name, fullscreen=False, *, flags=None):
         self.name = name
@@ -127,7 +267,7 @@ class PreviewWindow:
             pass
         return self.normal
 
-    def show(self, image, lines=(), color=None, *, text_style='panel'):
+    def show(self, image, lines=(), color=None, *, text_style='panel', overlay=None):
         if text_style not in ('overlay', 'panel'):
             raise ValueError('text_style must be overlay or panel')
         if self.display_width is None:canvas = fit_image(image, *self.size())
@@ -151,6 +291,8 @@ class PreviewWindow:
             cv2.putText(canvas, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, .55, (255, 255, 255), 1, cv2.LINE_AA)
         if color is not None:
             cv2.rectangle(canvas, (2, 2), (canvas.shape[1]-3, canvas.shape[0]-3), color, 5)
+        if overlay is not None:
+            overlay(canvas)
         cv2.imshow(self.name, canvas)
 
     def close(self):

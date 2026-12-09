@@ -248,7 +248,7 @@ class Tests(unittest.TestCase):
         import imgcheck.gui as ui
         def check(s):
             displayed = [None]
-            phase = iter((('LIVE','lores','x'), ('LIVE','main','x'), ('LIVE','lores','p'),
+            phase = iter((('LIVE','lores','x'), ('LIVE','main','x'), ('LIVE','lores','s'),
                           ('REFERENCE','main',''), ('REFERENCE','main',' ')))
             step = next(phase)
             deadline = time.monotonic()+5
@@ -277,6 +277,71 @@ class Tests(unittest.TestCase):
             self.assertTrue((s.args.output_dir/'img-0001-reference.png').is_file())
             self.assertEqual(s.last.camera_record['pixel_source'], 'main')
         self.session(check, '--preview-mode','fast','--save-reference','--number','1','--no-datetime')
+
+    def test_fast_gui_pause_saves_frozen_pixels_and_resumes(self):
+        import imgcheck.gui as ui
+        from imgcheck.regions import stream_rect
+
+        def check(s):
+            s.cap.preview_resolution = (64, 48)
+            s.cap.picam.real.config['lores']['size'] = (64, 48)
+            current = {}
+            frozen = None
+            paused_at = None
+            stage = 0
+            deadline = time.monotonic() + 5
+
+            def observe(shot, *params, **kwargs):
+                current.update(shot=shot, mode=kwargs['mode'])
+                return render(shot, *params, **kwargs)
+
+            def key(_):
+                nonlocal stage, frozen, paused_at
+                time.sleep(.002)
+                self.assertLess(time.monotonic(), deadline)
+                if not current:
+                    return -1
+                if stage == 0:
+                    frozen = current['shot']
+                    stage = 1
+                    return ord('p')
+                if stage == 1 and current['mode'] == 'PAUSED':
+                    self.assertIs(current['shot'], frozen)
+                    paused_at = len(s.cap.picam.real.requests)
+                    stage = 2
+                    return ord('?')
+                if stage == 2 and s.args.show_keys:
+                    self.assertIs(current['shot'], frozen)
+                    stage = 3
+                    return ord('s')
+                if stage == 3 and s.number == 2:
+                    self.assertLessEqual(len(s.cap.picam.real.requests), paused_at + 1)
+                    self.assertIs(current['shot'], frozen)
+                    self.assertIsNone(s.last)
+                    stage = 4
+                    return ord('p')
+                if stage == 4 and current['mode'] == 'LIVE' and current['shot'] is not frozen:
+                    return ord('q')
+                return -1
+
+            with patch.object(ui,'render',side_effect=observe), patch.object(cv2,'namedWindow'), \
+                    patch.object(cv2,'setMouseCallback'), patch.object(cv2,'imshow'), \
+                    patch.object(cv2,'getWindowProperty',return_value=1), \
+                    patch.object(cv2,'waitKey',side_effect=key), patch.object(cv2,'destroyWindow'):
+                ui.run_gui(s)
+            directory = s.args.output_dir
+            meta = json.loads((directory/'img-0001.json').read_text())
+            region = frozen.region
+            x,y,w,h = stream_rect(region.xywh, region.size, frozen.image.shape)
+            self.assertEqual(meta['saved_xywh'], [x,y,w,h])
+            self.assertEqual(meta['saved_xywh_space'], 'preview lores')
+            self.assertEqual(meta['camera']['frame_role'], 'paused')
+            self.assertEqual(meta['sensor_timestamp_ns'], frozen.camera_record['frame_metadata']['SensorTimestamp'])
+            np.testing.assert_array_equal(cv2.imread(str(directory/'img-0001.png')),
+                                          np.rot90(frozen.image[y:y+h,x:x+w], -1))
+
+        self.session(check,'--roi-px','10,20,50,40','--view','roi','--rotate','90',
+                     '--number','1','--no-datetime')
 
     def test_controls_confirmed_fresh_and_cached(self):
         def check(s):
@@ -352,7 +417,7 @@ class Tests(unittest.TestCase):
         self.write_json()
         callbacks={}
         def gui(s):
-            phases=iter(('drag','v','h','u','s','wait-save','u','p','wait-new','o','q'))
+            phases=iter(('drag','v','h','u','s','wait-save','u',' ','wait-review','s','wait-new','o','q'))
             phase=next(phases)
             deadline=time.monotonic()+8
             def key(delay):
@@ -364,7 +429,11 @@ class Tests(unittest.TestCase):
                     return -1
                 if phase=='wait-save' and s.number!=2 or phase=='wait-new' and s.number!=3:
                     return -1
+                if phase=='wait-review' and s.last.camera_record['frame_metadata']['SensorTimestamp'] == first_stamp[0]:
+                    return -1
                 item=phase
+                if item==' ':
+                    first_stamp[0]=s.last.camera_record['frame_metadata']['SensorTimestamp']
                 phase=next(phases,None)
                 if item=='drag':
                     cb=callbacks['mouse']
@@ -372,6 +441,7 @@ class Tests(unittest.TestCase):
                     cb(cv2.EVENT_LBUTTONUP,13,17,0,None)
                     return -1
                 return ord(item) if len(item)==1 else -1
+            first_stamp=[None]
             with patch.object(cv2,'namedWindow'), patch.object(cv2,'setMouseCallback',
                     side_effect=lambda title,cb:callbacks.update(mouse=cb)), patch.object(cv2,'imshow'), \
                     patch.object(cv2,'waitKey',side_effect=key), patch.object(cv2,'getWindowProperty',return_value=1), \
@@ -414,6 +484,10 @@ sys.modules['picamera2']=types.SimpleNamespace(Picamera2=types.SimpleNamespace(g
     {'Num':4,'Model':'imx708','Id':'camera-from-installed-copy'}]))
 sys.argv=[sys.argv[1],'--list-cameras']
 runpy.run_path(sys.argv[0],run_name='__main__')
+from pathlib import Path
+from camera_shared import camera_preview
+assert Path(camera_preview.__file__).is_relative_to(Path(sys.argv[0]).resolve().parents[1])
+assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
 """
         env=os.environ.copy()
         env.pop('PYTHONPATH',None)
@@ -582,7 +656,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                     finally:
                         counter[0]-=1
                 return capture
-            phases=deque(('s','d','8','y','h','j','drag','space','l','s','p','close'))
+            phases=deque(('d','8','y','h','j','drag','space','l','s','close'))
             deadline=time.monotonic()+10
             polls=0
             def wait(delay):
@@ -605,8 +679,6 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                     return -1
                 elif item=='s' and s.last and displayed[0] is s.last:
                     return -1
-                elif item=='p' and displayed[0].camera_record['frame_role'] != 'live':
-                    return -1
                 elif item=='close':
                     if s.number!=2 or counter[0]==0:
                         return -1
@@ -622,7 +694,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
             self.assertEqual(maximum[0],1)
             self.assertGreater(polls,counts['preview']+counts['take'])
             self.assertEqual(counts['take'],2)
-            self.assertEqual(s.number, 2)  # Only P wrote a file.
+            self.assertEqual(s.number, 2)  # Only S wrote a file.
             saved = json.loads((self.cwd/'output/img-0001.json').read_text())
             self.assertEqual(saved['sensor_timestamp_ns'], s.last.camera_record['frame_metadata']['SensorTimestamp'])
             self.assertIs(refs[0],snapshots[0])
@@ -630,7 +702,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
             self.assertTrue(any(v[1:] == ('RGB','opaque',40,'bottom-left') for v in frames))
             self.assertTrue(all(req.released for req in s.cap.picam.real.requests))
             self.assertGreaterEqual(s.preview_timing['discarded_completed'],1)
-        self.session(check,'--number','1','--no-datetime','--display-width','128','--display-height','96')
+        self.session(check,'--preview-mode','verified','--number','1','--no-datetime','--display-width','128','--display-height','96')
 
     def test_wysiwyg_protocol_emits_reanalyzable_pairs_for_both_models(self):
         from rpi_still.rpi_still_deps import roi_camera as rc
@@ -660,7 +732,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
             self.assertEqual(pair['sensor_timestamp_ns'],row['reference_sensor_ns'])
             self.assertLess(row['reference_sensor_ns'],row['still_sensor_ns'])
             meta=json.loads((case/row['metadata']).read_text())
-            self.assertEqual(meta['version'],'0.1.4')
+            self.assertEqual(meta['version'],'0.2.0')
             gap = row['still_sensor_ns'] - row['reference_sensor_ns']
             self.assertEqual(row['sensor_delta_ns'], gap)
             self.assertEqual(meta['camera']['wysiwyg']['sensor_delta_ns'], gap)
@@ -693,7 +765,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
             def record_text(canvas,text,*rest,**kwargs):
                 if 'Settling ' in text or 'Waiting for verified control update' in text:
                     settling.append(text)
-                if 'Esc' in text and ('White balance' in text or 'Enter apply' in text):
+                if text == 'White balance':
                     prompts.append(text)
                 return original_text(canvas,text,*rest,**kwargs)
             def record(shot,region,zoom,hist,metrics,*rest,**kwargs):
@@ -729,7 +801,54 @@ runpy.run_path(sys.argv[0],run_name='__main__')
             self.assertTrue(settling)
             self.assertTrue(any('White balance' in v for v in prompts))
             self.assertIsNone(s.last)
-        self.session(check)
+        self.session(check, '--preview-mode', 'verified')
+
+    def test_shortcut_layout_measures_weight_and_caches_help_pixels(self):
+        from imgcheck import gui
+        from camera_shared import camera_preview as shortcuts
+        compact = (('?', 'Help'), ('P', 'Pause'), ('S', 'Capture & save'), ('X', 'VERIFIED'))
+        for width in (320, 480, 960):
+            with self.subTest(width=width):
+                runs = gui.command_rows(compact, width)
+                self.assertEqual([run.text for _, spans in runs for run in spans if run.key],
+                                 [key for key, _ in compact])
+                for style, spans in (*runs, *gui.help_rows(width)):
+                    previous_right = gui.MARGIN
+                    for run in spans:
+                        if style in gui.COMMAND_STYLES:
+                            if run.key and run.x > gui.MARGIN:
+                                self.assertGreaterEqual(run.x-previous_right, shortcuts.SHORTCUT_GAP)
+                            extent = shortcuts.shortcut_width(run.text, run.key)
+                            alpha, left, _ = shortcuts._shortcut_mask(run.text, run.key)
+                            self.assertTrue(alpha.any())
+                            self.assertLessEqual(left + alpha.shape[1], extent)
+                        else:
+                            extent = gui.text_width(run.text, style)
+                        self.assertGreaterEqual(run.x, previous_right)
+                        previous_right = run.x + extent
+                        self.assertLessEqual(previous_right, width - gui.MARGIN)
+                self.assertTrue(all(not run.key for _, spans in runs for run in spans
+                                    if run.text in {action for _, action in compact}))
+        layout = gui.help_rows(960)
+        gui.static_panel.cache_clear()
+        with patch.object(cv2, 'putText', wraps=cv2.putText) as draw:
+            first = gui.static_panel(960, layout)
+            calls = draw.call_count
+            self.assertGreater(calls, 0)
+            self.assertTrue({'Space / Enter', 'Pause / resume'}.isdisjoint(
+                call.args[1] for call in draw.call_args_list))
+            self.assertIs(gui.static_panel(960, layout), first)
+            self.assertEqual(draw.call_count, calls)
+            self.assertFalse(first.flags.writeable)
+        self.assertEqual(shortcuts._shortcut_font(True).getname(), ('Inter', 'SemiBold'))
+        self.assertEqual(shortcuts._shortcut_font(False).getname(), ('Inter', 'Regular'))
+        self.assertEqual(shortcuts._shortcut_font(True).size, shortcuts._shortcut_font(False).size)
+        row = np.full((shortcuts.SHORTCUT_ROW_HEIGHT, 320, 3), shortcuts.SHORTCUT_BG, np.uint8)
+        pair, = shortcuts.shortcut_rows((('H', 'Hold'),), 320)
+        shortcuts.draw_shortcut_row(row, pair)
+        for start, end, ink in ((pair[0].x, pair[1].x, (232, 232, 232)),
+                                (pair[1].x, 320, (184, 184, 184))):
+            self.assertTrue(np.all(row[:, start:end] == ink, axis=2).any())
 
     def test_cli_defaults_aliases_limits_and_conflicts(self):
         defaults=app.arguments([])
@@ -737,6 +856,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                           defaults.hist_opacity,defaults.hist_position,defaults.ev_step),
                          ('live','RGB+GRAY','overlay',35,'bottom-right',1/3))
         self.assertFalse(defaults.no_live or defaults.once)
+        self.assertEqual(defaults.preview_mode, 'fast')
         self.assertTrue(app.arguments(['--no-live']).no_live)
         self.assertTrue(app.arguments(['--start-mode','review']).no_live)
         self.assertEqual(app.arguments(['--colour-gains','1.2,2']).awbgains,(1.2,2.))
@@ -905,26 +1025,22 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                     rect=region.xywh,mapping=m,footer=canvas.shape[0]-m.height,shot=shot,status=status)
                 return canvas,m
             def script():
-                self.assertEqual(current['footer'],50)
-                yield 's',lambda:'press P' in current['status']
-                old_shot=current['shot']
-                yield '',lambda:current['shot'] is not old_shot
-                self.assertIn('press P',current['status'])
+                compact = current['footer']
                 for role in ('live','still'):
                     if role=='still':
                         yield ' ',lambda:current['role']=='still'
                     yield 't',lambda:current['analysis']=='show'
                     detailed=current['footer']
-                    self.assertGreater(detailed,50)
+                    self.assertGreater(detailed,compact)
                     yield 'h',lambda:current['hist']=='off'
                     self.assertEqual(current['footer'],detailed)
                     yield 't',lambda:current['analysis']=='hide'
-                    self.assertEqual(current['footer'],50)
+                    self.assertLessEqual(abs(current['footer']-compact),1)
                     yield 'h',lambda:current['hist']=='RGB+GRAY'
                     yield '?',lambda:current['help']
-                    self.assertGreater(current['footer'],50)
+                    self.assertGreater(current['footer'],compact)
                     yield '?',lambda:not current['help']
-                    self.assertEqual(current['footer'],50)
+                    self.assertLessEqual(abs(current['footer']-compact),1)
                 yield 'd',lambda:current['background']=='opaque'
                 yield 'u',lambda:current['source']=='manual'
                 yield 'u',lambda:current['source']=='json'
@@ -968,7 +1084,6 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                     for key in keys[:-1]:
                         yield key,lambda:True
                     yield keys[-1],lambda:current['role']=='live' and applied()
-                    yield 's',lambda:'press P' in current['status']
                     self.assertIs(s.last, still)
                     self.assertEqual(s.number, 2)
                 yield 'r',lambda:current['role']=='live' and current['angle']==180
@@ -989,7 +1104,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                 cv2,'setMouseCallback',side_effect=lambda _,fn:callback.update(mouse=fn)),patch.object(cv2,'imshow'),patch.object(
                 cv2,'waitKey',side_effect=key),patch.object(cv2,'getWindowProperty',return_value=1),patch.object(cv2,'destroyWindow'):
                 ui.run_gui(s)
-        self.session(check,'--display-width','128','--display-height','128','--roi-source','json',
+        self.session(check,'--preview-mode','verified','--display-width','128','--display-height','128','--roi-source','json',
                      '--roi-px','2,3,13,19','--number','1','--no-datetime')
 
     def test_histograms_clipping_union_and_small_sharpness(self):

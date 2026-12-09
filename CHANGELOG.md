@@ -1,0 +1,37 @@
+# Scientific Imaging changelog
+
+## 1.2.0 · Phase 1 · PENDING ACCEPTANCE
+
+The suite version follows the application installer's minor version. Individual
+application versions and installed payload identifiers remain independently
+tracked. [Application versions](docs/installation/APPLICATION_VERSIONS.md)
+
+- The Linux installer checks write access before planning a write operation.
+  Read-only plans and diagnostics can run as an ordinary user. It shows
+  prerequisite and planning progress and streams the optional cam-preview
+  Meson/Ninja build. Each operation reuses its checked Python imports and common
+  source snapshot. [Installer guide](docs/installation/SCIENTIFIC_IMAGING_APPS.md)
+- Cam-imgcheck 0.2.0 starts in LIVE FAST. The window shows displayed frame rate,
+  requested and reported exposure and gain, and the X mode shortcut. Exposure
+  updates use lores readback in FAST and preserve the settled main still path.
+  P now pauses or resumes. S saves a fresh live still, the paused view, or the
+  reviewed still according to the active mode. Space/Enter still prepares or
+  captures a verified still. An explicitly requested reference is approved in
+  the window. [Cam-imgcheck guide](docs/cam-imgcheck/README.md)
+- Camera RPi 1.1.0 adds window help, pause/resume and S to save. Ordinary output
+  shows the active settings and save results with important warnings and errors.
+  `--verbose` adds configuration and `--debug` adds camera logs.
+  [Camera RPi guide](apps/capture/rpi/rpi_still/README.md)
+- The Cam-imgcheck and Camera RPi keyboard panels use 16 px Inter Semibold
+  labels in `#E8E8E8` and Inter Regular action text in `#B8B8B8`. The installers
+  include both faces and the applications cache the rendered panels. The
+  operator visually accepted the keyboard typography and layout.
+  [Window screenshots](docs/testing/PHASE_1_ACCEPTANCE.md#visual-comparison-for-the-operator)
+- Aspect-ratio ROI editor 0.17.0 offers a 1920 × 1080 generic image on Enter and
+  shows the active movement steps. Use +, - and 0 to double, halve or reset
+  them. [ROI editor guide](apps/roi/editor/README-rpi.md)
+
+The IMX477 and applicable USB/UVC checks remain pending. The Linux managed
+update runs through `03-update.sh`. Phase 1 measurements,
+compatibility details and the operator acceptance procedure are recorded in the
+[acceptance report](docs/testing/PHASE_1_ACCEPTANCE.md).

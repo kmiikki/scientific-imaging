@@ -778,7 +778,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(installed.returncode, 0, installed.stderr)
         env = os.environ.copy()
         env.pop('PYTHONPATH', None)
-        env['PATH'] = f'{stage}:/opt/rpi/bin:/usr/bin:/bin'
+        env['PATH'] = f'{stage}:/opt/rpi/bin:{Path(sys.executable).parent}:/usr/bin:/bin'
         env['PYTHONNOUSERSITE'] = '1'
         help_result = subprocess.run(['camera-rpi.py', '--help'], cwd=work, env=env,
                                      capture_output=True, text=True)
@@ -794,9 +794,12 @@ root=Path(sys.argv[1]); wd=Path.cwd()
 spec=importlib.util.spec_from_file_location("installed_still", root/"camera-rpi.py")
 app=importlib.util.module_from_spec(spec); spec.loader.exec_module(app)
 import camera_shared.iso, capture_common.logfile, rpi_still_deps
+from camera_shared import camera_preview
 paths=[app.__file__, rpi_still_deps.__file__, app.rc.__file__,
-       app.defaults.__file__, camera_shared.iso.__file__, capture_common.logfile.__file__]
+       app.defaults.__file__, camera_shared.iso.__file__, capture_common.logfile.__file__,
+       camera_preview.__file__]
 assert all(Path(p).is_relative_to(root) for p in paths), paths
+assert camera_preview.shortcut_panel(640, app.keyboard_sections(True)).any()
 config=app.settings_for(app.parse_args(["--camera", "1"]),
     {"key":"imx708_noir", "name":"IMX708"}, [{"size":(128,96),"bit_depth":10,"fps":30}])
 assert config["sources"] == [wd/"rpicam.json"], config["sources"]

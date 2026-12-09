@@ -1,5 +1,6 @@
 """Read the selected release manifest, validate files and perform offline checks."""
 import argparse
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -143,6 +144,34 @@ def probe_env(cache):
     return env
 
 
+def interpreter_stamp(exe):
+    """Identify the interpreter and prefix for the duration of one operation."""
+    path = Path(exe)
+    paths = (path, path.parent.parent)
+    return [[info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns]
+            for info in (path.stat() for path in paths)]
+
+
+def has_import_report(p, exe):
+    """Read the current manager run's import results from its inherited descriptor."""
+    raw_fd = os.environ.get('SCI_APP_IMPORT_REPORT_FD')
+    if not raw_fd:
+        return False
+    try:
+        fd = int(raw_fd)
+        info = os.fstat(fd)
+        if not (fd > 2 and stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                and not info.st_mode & 0o077 and 0 < info.st_size <= 65536
+                and fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY):
+            return False
+        report = json.loads(os.pread(fd, info.st_size, 0))
+        return (report['environment'] == p['environment'] and report['exe'] == exe
+                and report['stamp'] == interpreter_stamp(exe)
+                and set(p['dependencies']).issubset(report['imported']))
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def python_checks(environment, exe, modules, cache):
     if not Path(exe).is_file() or not os.access(exe,os.X_OK):
         return [(exe,'missing','missing or non-executable interpreter')]
@@ -177,6 +206,11 @@ print(json.dumps(checks))
 def probe(p, runtime=None):
     exe = interpreter(p)
     require(exe and os.access(exe,os.X_OK), f'missing interpreter: {exe}')
+    # App-local imports and native helper checks always run for the actual
+    # staged/published tree. Generic requirements can use the current run's
+    # matching interpreter/import result.
+    if not p['verify_imports'] and not p.get('native_executables') and has_import_report(p, exe):
+        return
     # Test with the caller's inherited environment, including its library paths.
     # cwd=/ prevents project-local modules from satisfying external dependencies.
     code = """

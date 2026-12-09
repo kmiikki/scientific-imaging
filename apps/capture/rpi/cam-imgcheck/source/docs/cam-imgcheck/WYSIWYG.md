@@ -2,26 +2,28 @@
 
 ## Implemented capture path
 
-Verified LIVE (the default) and still share the full-size RGB888 main stream,
+Verified LIVE and still share the full-size RGB888 main stream,
 sensor mode and Picamera2 configuration. Each main frame passes the existing
 StillCapture freshness and control checks. Only its display copy is resized. RGB/GRAY analysis uses
 original 8-bit pixels before overlays. Exposure is not shortened by a preview FPS
 target. Requests beyond mode/FrameDurationLimits and manual exposure read back too
 short are rejected under the original tolerances.
 
-Fast LIVE displays RGB lores from the same configuration without restarting the
-camera or running the settle sequence for every preview frame. It refreshes
-lores statistics at roughly 5 Hz. On P or Space/Enter the program displays a
-settled full-size main reference and waits for explicit approval. The approved
-main image and the subsequent fresh, settled main still are the inputs to
-WYSIWYG. Lores remains a framing and exposure aid.
+FAST is the default and displays RGB lores from the same configuration. It
+refreshes lores statistics at roughly 5 Hz and observes camera readback as
+controls take effect. Space/Enter displays a settled full-size main reference
+for explicit approval. S also does this if `--save-reference` is active. The
+approved main reference and the subsequent fresh, settled main still are the
+inputs to WYSIWYG. Lores is for framing and exposure adjustment.
 
 Space/Enter retains exactly the displayed frame record as reference; a newly
 completed background preview may be discarded. The fresh still is compared with
 the active region in matching native main coordinates. A differing selected save
 region is also checked. Neither image is altered by comparison. `--save-reference`
 writes the full main reference PNG for manual acceptance. S can save the same
-accepted still later without another camera request.
+accepted still later without another camera request. P holds or resumes the live
+view. A paused Save preserves the current source stream and its metadata. FAST
+paused saves use lores pixels.
 
 Manual EXP/AG/WB are verified from the request. AE/AWB may change imaging between
 requests. K/`--lock-controls` visibly freezes all three; W/K or `--awb-lock`

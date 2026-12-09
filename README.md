@@ -3,6 +3,10 @@
 Tools for scientific camera capture, calibration, region-of-interest selection,
 image analysis, perspective geometry and video workflows.
 
+**Phase 1 version 1.2.0 · PENDING ACCEPTANCE**
+
+[Changelog](CHANGELOG.md) · [Phase 1 acceptance](docs/testing/PHASE_1_ACCEPTANCE.md)
+
 ## Applications and platforms
 
 The final test catalog contains 79 commands. Raspberry Pi OS selects 74 plus the optional native preview. Ubuntu selects 65 and Windows selects 61. [Versions and changes](docs/installation/APPLICATION_VERSIONS.md) · [Pre-release verification and scientific contracts](docs/testing/PRE_RELEASE.md)
@@ -60,6 +64,11 @@ Python interpreter and absolute script path; keep the repository layout intact.
 Do not set a permanent global `PYTHONPATH` to a personal checkout.
 
 ## Usage, testing and limitations
+
+For applications that expose output levels, SPi uses normal output for active
+settings, controls, results, warnings and errors. Verbose adds configuration,
+and debug adds technical diagnostics and backend logs. Phase 1 applies this
+convention to [Camera RPi](apps/capture/rpi/rpi_still/README.md#terminal-output).
 
 The [VRECORDER variants](docs/architecture/VRECORDER_LIGHT_EDITIONS.md) guide
 compares capture backends, controls, preview, ROI and timestamp/integrity coverage.

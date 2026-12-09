@@ -1,6 +1,9 @@
 # Application versions and provenance
 
-The versions below identify the application entrypoints. The installer version is 1.1.1. The package ID and SHA-256 identify the exact source distribution. Cam-imgcheck 0.1.4 and native cam-preview 0.2.3 keep their independently versioned source bundles.
+The versions below identify the application entrypoints. SPi Phase 1 and its
+Linux application installer are 1.2.0. Laboratory acceptance is pending. Managed generic
+Python payload IDs are derived from their file hashes and interpreter. Cam-imgcheck
+0.2.0 and native cam-preview 0.2.3 use independently versioned bundles.
 
 A source ID is the historical entrypoint digest. The prior column records the accepted 90-command pilot version or source label where available. Original upstream versions and file revisions are recorded in the [historical inventory](../testing/HISTORICAL_INVENTORY.md) and its provenance tables. The [platform matrix](PLATFORM_MATRIX.md) records dependencies and hardware evidence.
 
@@ -19,10 +22,10 @@ A source ID is the historical entrypoint digest. The prior column records the ac
 | [bw-rgbsplit.py](../../apps/analysis/color/bw-rgbsplit.py) | 1.0.1 | 1.0.1 | `87c0bb35b7f7` | Existing version retained. | Native-depth channels; no channel-to-gray intensity calculation. |
 | [calen.py](../../apps/analysis/image/calen.py) | src fb1bb92 / SPi 1 | 1.0.0 | `201cde87b8d9` | First numbered SPi release; previous source ID recorded. | Arithmetic profile intensity in 8-bit DN for the calibration/test series. |
 | [calscale.py](../../apps/analysis/image/calscale.py) | 1.0.1 | 1.0.1 | `be081ea27b9d` | Existing version retained. | Arithmetic profile intensity in 8-bit DN for the calibration/test series. |
-| [cam-imgcheck](../../apps/capture/rpi/cam-imgcheck/cam-imgcheck.py) | 0.1.3 | 0.1.4 | `b431cfc7abcd` | CSI-only selection and optional fast LIVE. | Weighted OpenCV 8-bit measurement, specific to this validated algorithm. |
+| [cam-imgcheck](../../apps/capture/rpi/cam-imgcheck/cam-imgcheck.py) | 0.1.4 | 0.2.0 | `b431cfc7abcd` | FAST default, live readback, pause, Save and keyboard guide with bundled Inter fonts. | Weighted OpenCV 8-bit measurement on the selected source stream. |
 | [cam-preview](../../platform/raspberry-pi/cam-preview/rpicam-apps) | 0.2.3 | 0.2.3 | `f71317c06e5a` | Existing version retained. | No scalar scientific GRAY calculation in the command. |
 | [camera-config.py](../../apps/calibration/camera-characterization/camera-config.py) | src 1e0ddc0faf77 | 1.0.0 | `1e0ddc0faf77` | First numbered SPi release; previous source ID recorded. | No scalar scientific GRAY calculation in the command. |
-| [camera-rpi.py](../../apps/capture/rpi/camera-rpi.py) | 1.0 | 1.0 | `c747053914ec` | Existing version retained. | Weighted conversion for optional view, export or motion analysis; capture retains its negotiated format. |
+| [camera-rpi.py](../../apps/capture/rpi/camera-rpi.py) | 1.0 | 1.1.0 | `c747053914ec` | Output levels, keyboard guide with bundled Inter fonts, pause and Save. | Weighted conversion for optional view or export. Capture retains its negotiated format. |
 | [camera-usb.py](../../apps/capture/usb/camera-usb.py) | 0.3.6 | 0.3.6 | `4069fb44c714` | Existing version retained. | Weighted conversion for optional view, export or motion analysis; capture retains its negotiated format. |
 | [campreview-rpi.py](../../apps/capture/rpi/campreview-rpi.py) | 1.1 | 1.1 | `fb763a7feb3c` | Existing version retained. | Weighted conversion for optional view, export or motion analysis; capture retains its negotiated format. |
 | [campreview-usb.py](../../apps/calibration/camera-characterization/campreview-usb.py) | 0.11 | 0.11 | `d5b861ac30eb` | Existing version retained. | Weighted OpenCV 8-bit measurement, specific to this validated algorithm. |
@@ -66,7 +69,7 @@ A source ID is the historical entrypoint digest. The prior column records the ac
 | [roi-ini2json.py](../../apps/roi/extraction/roi-ini2json.py) | 1.1 | 1.1 | `4b75213ac127` | Existing version retained. | No scalar scientific GRAY calculation in the command. |
 | [roi-margins.py](../../apps/roi/extraction/roi-margins.py) | src b6b45e8f02f7 | 1.0.0 | `b6b45e8f02f7` | First numbered SPi release; previous source ID recorded. | No scalar scientific GRAY calculation in the command. |
 | [roi-pad-v2.py](../../apps/roi/extraction/roi-pad-v2.py) | src e3a0987a763b | 1.0.0 | `e3a0987a763b` | First numbered SPi release; previous source ID recorded. | No scalar scientific GRAY calculation in the command. |
-| [roi-select-ar.py](../../apps/roi/editor/roi-select-ar.py) | 0.16 | 0.16 | `e058241b44a2` | Existing version retained. | No scalar scientific GRAY calculation in the command. |
+| [roi-select-ar.py](../../apps/roi/editor/roi-select-ar.py) | 0.16 | 0.17.0 | `e058241b44a2` | Generic image dimensions and adjustable movement steps. | Geometry and colour pixels. |
 | [roi-select.py](../../apps/roi/editor/roi-select.py) | src 883f0210d395 | 1.0.0 | `883f0210d395` | First numbered SPi release; previous source ID recorded. | Weighted conversion for optional view, export or motion analysis; capture retains its negotiated format. |
 | [roi-sharpness-rpi.py](../../apps/calibration/focus/roi-sharpness-rpi.py) | 1.4 | 1.5 | `daf523d7eb3e` | Use ROI JSON or normalized manual coordinates; remove standalone INI reading. | Weighted OpenCV 8-bit measurement, specific to this validated algorithm. |
 | [roiapps.py](../../apps/roi/editor/roiapps.py) | src b7093ad9b3d8 | 1.0.0 | `b7093ad9b3d8` | First numbered SPi release; expose installed ROI commands and honor managed runtimes. | No scalar scientific GRAY calculation in the command. |

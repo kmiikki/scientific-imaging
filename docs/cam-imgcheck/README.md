@@ -1,4 +1,4 @@
-# Cam-imgcheck v0.1.4
+# Cam-imgcheck v0.2.0
 
 Check Raspberry Pi CSI camera exposure settings and still-image brightness.
 The launcher is under `apps/capture/rpi/cam-imgcheck/`; its `source/` subdirectory
@@ -23,13 +23,36 @@ USB/UVC cameras are excluded. Use `--sensor-mode` and `--resolution WxH` for geo
 `--awb`/`--awbgains R,B` controls white balance; `--lock-controls` freezes measured
 startup EXP/AG/WB. Select an area with `--roi-file FILE` or `--roi-px X,Y,W,H`.
 `--rotate`, `--format png|jpg` and `--output-dir DIR` control output.
-`--start-mode review` starts in REVIEW. `--once` captures a headless still without
-a displayed reference. Space/Enter captures a still. REVIEW S saves that still;
-LIVE S requests P instead. P captures, compares and saves a new still. T displays
-brightness differences and sensor timestamp separation. Q/Esc exits.
+`--start-mode review` starts in STILL REVIEW. `--once` captures a headless
+verified still. The in-window guide opens with ?. Use Tab when the guide or
+measurements span multiple pages. The compact bar and grouped guide use 16 px
+Inter Semibold key labels (`#E8E8E8`) and Inter Regular action text (`#B8B8B8`).
+T displays measurements and Q/Esc exits.
+
+![LIVE FAST and the compact shortcut bar using synthetic camera pixels](live-fast.png)
+
+![Paused main view and the expanded keyboard guide using synthetic camera pixels](paused-help.png)
+
+[Keyboard comparison at normal window sizes](../testing/PHASE_1_ACCEPTANCE.md#visual-comparison-for-the-operator)
+
+| Key | Action |
+|---|---|
+| X | Toggle LIVE FAST / LIVE VERIFIED. |
+| P | Hold the displayed live frame. Press P again for current live frames. |
+| S in LIVE | Capture and save a new settled main still. |
+| S in PAUSED | Save the frozen view at its source resolution. The footer shows the pixel size. |
+| S in STILL REVIEW | Save the reviewed still with its original save region and current rotation. |
+| Space / Enter | Capture a new verified still for review. FAST first presents an approvable main reference. |
+| L | Return to live or cancel the displayed reference. |
+
+Use F for a single autofocus cycle on supported cameras. Camera RPi uses F for
+fullscreen. The Phase 1 replacement for the old Cam-imgcheck P capture-and-save
+shortcut is S in LIVE. The saved frame or measurement ROI contains camera pixels,
+with the selected crop and rotation applied before encoding.
 
 Dependencies are Python, NumPy, OpenCV, Pillow and, for camera use, Picamera2 and
-libcamera. The GUI needs OpenCV HighGUI and a working display session. The bundle
+libcamera. The GUI uses OpenCV HighGUI and Pillow with FreeType. Both Inter
+faces and their license are included in the bundle. The bundle
 does not declare universal minimum package versions. The current
 [application installer](../installation/SCIENTIFIC_IMAGING_APPS.md) installs
 `--app cam-imgcheck`; `scripts/install-rpi-python.sh` does not install it.
@@ -44,16 +67,35 @@ silently skipped. A bundled example is
 
 ## WYSIWYG and limitations
 
-`--preview-mode verified` is the default. It settles and analyses each displayed
-full-size main frame. `--preview-mode fast` shows RGB lores without settling each
-frame. The histogram and other lores statistics refresh at about 5 Hz. X changes
-the LIVE mode and the footer shows the active mode.
+LIVE FAST is the default. It shows RGB lores from the same camera configuration
+and field of view. Histograms, clipping and sharpness use the lores pixels and
+refresh up to five times per second. The footer shows displayed fps and separates
+requested exposure/gain from the displayed frame's camera readback. A control
+request can take several sensor frames to appear, especially at long exposures.
 
-Both modes use a fresh, settled main frame and full analysis for measurements,
-including `--once` and P. From fast LIVE, P or Space/Enter first freezes and
-displays a verified main reference. Press Enter, Space or P to approve it or
-L to return to LIVE. AE/AWB can change images captured at different times.
-Digital comparison uses the uncompressed frames.
+LIVE VERIFIED shows settled, full-size RGB888 main frames with per-frame
+analysis. The verifier checks fresh sensor timestamps, exposure start after
+the request, and consecutive readbacks against manual exposure, gain, white
+balance and lens targets where applicable. It retains sensor mode, crop and
+per-request metadata. The settle sequence and full-resolution analysis both
+increase the time between display updates. Use VERIFIED to judge native-pixel
+clipping and sharpness and to compare the displayed main frame with the fresh
+main still. The readback verifies camera controls. Optical focus and absolute
+photometry require a suitable reference target.
+
+![LIVE VERIFIED and the measurements panel using synthetic camera pixels](live-verified.png)
+
+S in either live mode and `--once` save settled main stills with the same
+capture verification and full-resolution analysis. From FAST, Space/Enter
+first shows a verified main reference. Enter or Space approves a still for
+review and S approves capture and save. With `--save-reference`, S in FAST
+also presents the main reference before accepting the pair. VERIFIED can use
+its currently displayed main frame directly. Automatic exposure and white
+balance may change between requests. The comparison uses uncompressed pixels.
+
+A paused lores save records `camera.frame_role = "paused"`, the lores rectangle,
+its corresponding native main rectangle, the original sensor timestamp and
+analysis of the frozen pixels. A paused main save retains main pixels.
 
 One operator-confirmed tr2/IMX708 reference and still pair captured with v0.1.2
 passed all nine digital limits at 42,906 µs, gain 2 and manual focus 1.0 D.

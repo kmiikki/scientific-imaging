@@ -150,7 +150,7 @@ class StillCapture(rc.PicameraCapture):
             self.measure_still = False
             self.picam.stream = 'lores'
 
-    def step_exposure(self, direction, *, ev=1/3, observed_us=None):
+    def step_exposure(self, direction, *, ev=1/3, observed_us=None, verify=True):
         old = self.manual_us if self.manual_us is not None else self.metadata.get('ExposureTime')
         if observed_us is not None:
             old = observed_us
@@ -162,5 +162,6 @@ class StillCapture(rc.PicameraCapture):
             value += direction
         value = min(math.floor(high), max(math.ceil(low), value))
         self.set_exposure(value / 1000)
-        self.read(record_preview=False)
+        if verify:
+            self.read(record_preview=False)
         return value / 1000

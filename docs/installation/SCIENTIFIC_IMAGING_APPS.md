@@ -26,6 +26,8 @@ a fixed shebang. No application wrappers are created. Shared helper lookup is
 relative to the resolved script path, so symlinks and a different working
 directory preserve the apps/shared layout. No global `PYTHONPATH` is required.
 Cam-imgcheck keeps its application-specific launcher and source versions.
+Cam-imgcheck and Camera RPi carry their own Inter Regular and Semibold faces
+and license. The 16 px keyboard panels use Pillow with FreeType for antialiasing.
 RPi Full uses `apps/capture/rpi/vrecorder-full-rpi.py` and its existing backend.
 Camera and general Python environments remain separate interpreters.
 
@@ -58,6 +60,20 @@ and focus, ROI and image analysis, Video analysis and media conversion, and
 selection by description. Choose 0, press Enter at the confirmation prompt,
 or enter `n` to cancel. In automation, supply `--all`, a category, or one or
 more `--app NAME` arguments. An install with no selection requires a terminal.
+
+A write operation checks the target before dependency probes and plan
+generation. Use sudo for a root-owned prefix or select a writable test prefix.
+Ordinary users can run `--plan`, list the catalog and diagnose a readable
+installation. Plans and diagnostics show their current component on stderr.
+Apply retains the application counter and prints live Meson/Ninja lines and
+elapsed-time notices for quiet native build stages.
+
+Each plan or apply uses a private RAM source snapshot and shares Python
+import results for the same interpreter during that operation. The installer
+still verifies manifest hashes, installed trees, ownership and permissions.
+App-local imports and native helper checks execute against the actual installed
+tree. Each on-disk release has its own files. The Cam-imgcheck bundle has its own
+manifest and install path. [Phase 1 measurements](../testing/PHASE_1_ACCEPTANCE.md)
 
 On Pi, the default menu choice and `--all` select the 74 standard commands. The camera category selects its standard subset. To add the native preview, use `--with-cam-preview` with `--all` or `--category camera`, choose the corresponding menu item, or install it separately with `--app cam-preview`. The installer reports unsupported commands
 separately from supported commands whose prerequisites are missing. It processes
@@ -183,6 +199,7 @@ requirements. The plan lists host platform, prefix, selection size, per-app
 `selected`, `status`, `managed`, `installed_version`, and dependency
 checks including their type, status and optionality. Build expectations are
 listed as `native_build`. Consumers should save every emitted report, including on exit 1 or 2.
+Planning progress appears on stderr, leaving stdout available for schema 1 JSON.
 Use selected plan rows for scope preview, and managed rows from
 `02-diagnose.sh --all --plan --json` to reconcile ownership after an install or
 a partial result. For older source releases keep explicit `--app` selection.

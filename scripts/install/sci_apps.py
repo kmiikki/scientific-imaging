@@ -4,20 +4,24 @@ The optional Pi native preview provisions its build dependencies. Each
 command is a symlink to a versioned original script with a fixed shebang.
 """
 import argparse
+import codecs
 import fcntl
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import importlib.util
 import json
 import os
 import re
+import selectors
 import shlex
+import signal
 import stat
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -28,7 +32,7 @@ spec = importlib.util.spec_from_file_location('preview_deps', HERE/'preview_deps
 preview_deps = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(preview_deps)
 MANAGER = 'scientific-imaging-apps-v1'
-INSTALLER_VERSION = "1.1.1"
+INSTALLER_VERSION = "1.2.0"
 RETIRED_COMMANDS = frozenset({
     "aspectrum.py",
     "datamerge.py",
@@ -60,6 +64,7 @@ USB_TOOLS = ('cc', 'pkg-config', 'ffmpeg', 'ffprobe')
 USB_LIBS = ('libavformat', 'libavcodec', 'libavutil')
 FILES = {'.py', '.json', '.csv', '.txt', '.png', '.xml', '.ini'}
 ERRORS = (ValueError, OSError, subprocess.SubprocessError)
+IMGCHECK_ROOT = Path('apps/capture/rpi/cam-imgcheck')
 
 
 class MissingDependency(ValueError):
@@ -139,16 +144,59 @@ def work_directory():
 
 
 def source_files():
-    # Keep the existing payload layout and skip generated caches.
+    # Cam-imgcheck has its own hash-pinned distribution. Other applications
+    # use the shared source layout without a second copy of that bundle.
     for base in ('apps', 'shared'):
-        for path in (ROOT/base).rglob('*'):
-            if ('__pycache__' in path.parts or '.pytest_cache' in path.parts
-                    or path.suffix.lower() not in FILES):
-                continue
-            if path.is_symlink():
-                raise ValueError('source symlink refused: '+str(path))
-            if path.is_file():
-                yield path
+        for directory, folders, names in os.walk(ROOT/base):
+            parent = Path(directory)
+            folders[:] = [name for name in folders if name not in ('__pycache__', '.pytest_cache')
+                          and parent/name != ROOT/IMGCHECK_ROOT]
+            for name in [*names, *folders]:
+                path = parent/name
+                if path.suffix.lower() not in FILES:
+                    continue
+                if path.is_symlink():
+                    raise ValueError('source symlink refused: '+str(path))
+                if path.is_file():
+                    yield path
+
+
+def progress(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+class OperationWork:
+    """Private, lazily allocated scratch and probe results for one plan or apply."""
+    def __init__(self, resources):
+        self.resources = resources
+        self.directory = None
+        self.files = None
+        self.imports = {}
+
+    def scratch(self):
+        if self.directory is None:
+            self.directory = Path(self.resources.enter_context(tempfile.TemporaryDirectory(
+                prefix='sci-operation-', dir=work_directory())))
+        return self.directory
+
+    def source(self):
+        if self.files is None:
+            progress('Preparing the common Python payload and checksums.')
+            self.files = snapshot_payload(self.scratch()/'payload')
+        return self.scratch(), self.files
+
+    def import_report(self, profile, work):
+        key = profile['environment'], profile['interpreter']
+        if key not in self.imports:
+            return
+        stamp, checks = self.imports[key]
+        if not stamp or checks[key[1]][0] != 'available':
+            return
+        fd = os.open(work/'verified-imports.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w') as report:
+            json.dump(dict(environment=key[0], exe=key[1], stamp=stamp,
+                           imported=[name for name, result in checks.items() if result[0]=='available']),
+                      report)
 
 
 def science_root(explicit):
@@ -261,6 +309,7 @@ def pkg_config(option, name, env=None):
 
 
 def preview_checks():
+    progress('Checking Meson, Ninja, compiler and native development libraries.')
     checks = tool_checks(PREVIEW_TOOLS, os.environ)
     if shutil.which('meson'):
         version = subprocess.check_output(['meson', '--version'], text=True, timeout=15).strip()
@@ -316,31 +365,63 @@ def usb_helpers(src, exe, work):
     return names
 
 
-def build(name, entry, platform, root, work):
+def snapshot_file(destination, relative):
+    target = destination/relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data = payload.contents(ROOT, relative)
+    target.write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+
+
+def snapshot_payload(destination):
+    files = {}
+    for path in source_files():
+        relative = path.relative_to(ROOT)
+        files[relative.as_posix()] = snapshot_file(destination, relative)
+    return files
+
+
+def build(name, entry, platform, root, work, *, operation=None):
     if name == 'cam-imgcheck':
         profile = payload.read_profile(HERE.parent/'config/cam-imgcheck.json')
         payload.validate(profile, ROOT/profile['source'])
         return profile, ROOT
     env, exe = runtime(entry, platform, root)
-    src = work/'payload'
-    for f in source_files():
-        dst = src/f.relative_to(ROOT)
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(f, dst)
+    if operation is None:
+        source, files = work, snapshot_payload(work/'payload')
+    else:
+        source, files = operation.source()
+    src = source/'payload'
     path = src/entry['path']
     data = path.read_bytes()
     if not data.startswith(b'#!') or b'python' not in data.partition(b'\n')[0]:
         raise ValueError('entry lacks an existing Python shebang: '+str(path))
-    # Installed shebang is explicitly managed; original checkout is untouched.
-    path.write_bytes(b'#!/usr/bin/env python3\n'+data.partition(b'\n')[2])
-    native=usb_helpers(src,exe,work) if name=='vrecorder-usb.py' else []
-    files={str(f.relative_to(src)):hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(src.rglob('*')) if f.is_file()}
+    # Keep entrypoint rewrites, native builds and app-specific assets in a
+    # private copy of the scratch tree.
+    portable = b'#!/usr/bin/env python3\n'+data.partition(b'\n')[2]
+    assets = dict.fromkeys(path for path in entry.get('payload_files', []) if path not in files)
+    native = []
+    if portable != data or name == 'vrecorder-usb.py' or assets:
+        if source != work:
+            src = shutil.copytree(src, work/'payload')
+            source = work
+        files = dict(files)
+        if portable != data:
+            (src/entry['path']).write_bytes(portable)
+            files[entry['path']] = hashlib.sha256(portable).hexdigest()
+        for asset in assets:
+            files[asset] = snapshot_file(src, payload.relative(asset))
+        if name == 'vrecorder-usb.py':
+            native = usb_helpers(src, exe, work)
+            for path in (src/'apps/capture/usb/vrecorder/native').iterdir():
+                if path.is_file():
+                    files[str(path.relative_to(src))] = hashlib.sha256(path.read_bytes()).hexdigest()
     version='1.0.'+hashlib.sha256(json.dumps([files,exe],sort_keys=True).encode()).hexdigest()[:12]
     p=dict(name=name,version=version,source='payload',category='bin-rpi' if entry['rpi'] else 'bin',
            entry=entry['path'],environment=env,interpreter=exe,dependencies=entry.get('python',[]),
            import_root='apps/capture/usb',verify_imports=[],version_output=None,files=files)
     if native:p['native_executables']=native
-    return p,work
+    return p,source
 
 
 def engine(profile, source, target, action, work):
@@ -356,7 +437,20 @@ def engine(profile, source, target, action, work):
     cache.mkdir(exist_ok=True)
     env['SCI_APP_PROBE_CACHE'] = str(cache)
     if profile['environment']=='science':env['SCIENCE_APP_PYTHON']=profile['interpreter']
-    result = subprocess.run(args, capture_output=True, text=True, env=env)
+    env.pop('SCI_APP_IMPORT_REPORT_FD', None)
+    proof = work/'verified-imports.json'
+    with ExitStack() as stack:
+        fds = ()
+        if proof.is_file():
+            fd = stack.enter_context(proof.open('rb')).fileno()
+            env['SCI_APP_IMPORT_REPORT_FD'] = str(fd)
+            fds = (fd,)
+        result = subprocess.run(args, capture_output=True, text=True, env=env, pass_fds=fds)
+    if result.stderr:
+        progress(result.stderr.rstrip())
+    for line in result.stdout.splitlines():
+        if re.search(r'\bwarning\b', line, re.IGNORECASE):
+            progress(line)
     if result.returncode:
         raise ValueError((result.stderr or result.stdout).strip()[-16000:] or f'payload engine exited {result.returncode}')
 
@@ -382,6 +476,26 @@ def target_check(target):
                  statefile(target, 'unused').parent):
         if path.exists() or path.is_symlink():
             trust(path)
+
+
+def require_write_access(target):
+    """Reject writes to an inaccessible prefix before building the plan."""
+    registry = statefile(target, 'manager').parent
+    lock = registry/'manager.lock'
+    for path in (target, target/'bin', target/'bin-rpi', target/'lib', registry, lock):
+        if path == lock and not os.path.lexists(lock):
+            continue
+        existing = path
+        while not os.path.lexists(existing):
+            existing = existing.parent
+        mode = os.W_OK if existing == lock else os.W_OK | os.X_OK
+        if os.access(existing, mode, effective_ids=True):
+            continue
+        hint = 'Run the same command with sudo or select a writable --target.'
+        if os.geteuid() == 0:
+            hint = 'Select a writable --target or check the filesystem permissions.'
+        raise PermissionError(f'Write access required for {existing}. {hint} '
+                              'Use --plan to inspect the operation without changes.')
 
 
 @contextmanager
@@ -538,16 +652,37 @@ def parse_args():
     return parser, args
 
 
-def dependencies(entry, exe, environment, cache, *, build=True, reason=''):
+def dependencies(entry, exe, environment, cache, *, build=True, reason='', operation=None):
     checks = []
     if environment != 'native':
         modules = tuple(dict.fromkeys(entry.get('python', [])+entry.get('optional_python', [])))
         if exe:
-            key = environment, exe, modules
-            if key not in cache:
+            key = environment, exe
+            reports = operation.imports if operation is not None else cache
+            try:
+                stamp = payload.interpreter_stamp(exe)
+            except OSError:
+                stamp = None
+            last_stamp, known = reports.get(key, (None, {}))
+            if stamp != last_stamp:
+                known = {}
+            remaining = tuple(name for name in modules if name not in known)
+            if exe not in known or remaining:
+                scope = ', '.join(remaining) if remaining else 'interpreter'
+                progress(f'Checking {environment} Python ({scope}).')
                 with tempfile.TemporaryDirectory(prefix='sci-probe-', dir=work_directory()) as temp:
-                    cache[key] = payload.python_checks(environment, exe, modules, Path(temp))
-            for name, status, value in cache[key]:
+                    result = payload.python_checks(environment, exe, remaining, Path(temp))
+                if result[0][1] == 'available':
+                    known.update((name, (status, value)) for name, status, value in result)
+                    reports[key] = stamp, known
+                else:
+                    # A failed group startup cannot establish anything about
+                    # modules other than those already checked successfully.
+                    known = {name: (status, value) for name, status, value in result}
+            for name in (exe, *modules):
+                if name not in known:
+                    continue
+                status, value = known[name]
                 kind = 'Python interpreter' if name == exe else 'Python module'
                 checks.append(check(kind, name, value if status == 'available' else None,
                                     status=status, detail='' if status == 'available' else value,
@@ -556,8 +691,11 @@ def dependencies(entry, exe, environment, cache, *, build=True, reason=''):
             checks.append(check('Python interpreter', environment, None, detail=reason))
         env = usb_build_environment(exe) if exe and entry.get('build') == 'science-ffmpeg' else os.environ
         for field in ('commands','optional_commands'):
-            checks.extend(check('external command', name, command_path(name, env), optional=field == 'optional_commands')
-                          for name in entry.get(field, []))
+            for name in entry.get(field, []):
+                key = 'command', name, env.get('PATH', os.defpath)
+                if key not in cache:
+                    cache[key] = command_path(name, env)
+                checks.append(check('external command', name, cache[key], optional=field == 'optional_commands'))
     if build and entry.get('native'):
         if 'preview' not in cache:
             cache['preview'] = preview_checks()
@@ -628,7 +766,13 @@ def display(report):
 
 
 def run(a, entries, platform, *, plan):
+    with ExitStack() as resources:
+        return run_selection(a, entries, platform, plan, OperationWork(resources))
+
+
+def run_selection(a, entries, platform, plan, operation):
     a.plan = plan
+    progress('Preparing the installation plan.' if plan else f'Preparing to {a.action} selected applications.')
     names, excluded = selection(a, entries, platform)
     managed = owned_names(a.target)
     if a.all and a.action == "install":
@@ -641,8 +785,14 @@ def run(a, entries, platform, *, plan):
     sizes = None
     if plan and a.action == 'install' and not a.repair:
         try:
-            generic = sum(path.stat().st_size for path in source_files())
-            sizes = generic * sum(n in entries and not entries[n].get('native') and n != 'cam-imgcheck' for n in names)
+            shared = {path.relative_to(ROOT).as_posix(): path.stat().st_size for path in source_files()}
+            generic = sum(shared.values())
+            sizes = 0
+            for name in names:
+                if name not in entries or entries[name].get('native') or name == 'cam-imgcheck':
+                    continue
+                assets = set(entries[name].get('payload_files', ())).difference(shared)
+                sizes += generic + sum((ROOT/payload.relative(asset)).stat().st_size for asset in assets)
             if 'cam-imgcheck' in names:
                 pilot = json.loads((HERE.parent/'config/cam-imgcheck.json').read_text())
                 sizes += sum((ROOT/pilot['source']/name).stat().st_size for name in pilot['files'])
@@ -653,7 +803,9 @@ def run(a, entries, platform, *, plan):
     rows = report['applications']
     cache = {}
     for index, name in enumerate(names,1):
-        if not plan and a.action != 'diagnose':
+        if plan or a.action == 'diagnose':
+            progress(f'[{index}/{len(names)}] {"plan" if plan else "diagnose"} {name}')
+        else:
             print(f'[{index}/{len(names)}] {a.action} {name}',flush=True)
         row = dict(name=name, selected=True)
         rows.append(row)
@@ -664,7 +816,7 @@ def run(a, entries, platform, *, plan):
                 raise ValueError('no managed installation; use install to select a new application')
             if old and name in RETIRED_COMMANDS and a.action in ("install", "update"):
                 removal = argparse.Namespace(**{**vars(a), "action": "remove"})
-                status = python_component(removal, name, {}, platform, None)
+                status = python_component(removal, name, {}, platform, None, operation=operation)
                 row.update(status=status, reason="retired command; remove managed installation")
                 continue
             if not entry and old:
@@ -697,6 +849,7 @@ def run(a, entries, platform, *, plan):
                     raise ValueError('unowned preview binary exists; it will not be replaced')
                 if not old or getattr(a, 'rebuild', False):
                     native_capacity()
+                progress('Checking installed system packages for cam-preview.')
                 system_packages = preview_deps.ensure(plan=plan)
                 row['system_packages'] = system_packages
                 if plan and (system_packages['install'] or system_packages.get('index_refresh_required')):
@@ -709,21 +862,21 @@ def run(a, entries, platform, *, plan):
                 metadata = entry if not use_installed else dict(entry, python=list(dict.fromkeys(
                     old.get('dependencies',[])+entry.get('python',[]))))
                 checks = dependencies(metadata, row['interpreter'], row['environment'], cache,
-                                      build=a.action != 'diagnose', reason=reason)
+                                      build=a.action != 'diagnose', reason=reason, operation=operation)
                 # Structural diagnostics still run if a runtime dependency is missing.
                 row['dependencies'] = checks
                 missing = blockers(checks)
                 if missing and a.action != 'diagnose':
                     raise dependency_error(missing)
             if missing:
-                python_component(a,name,{name:entry},platform,root,verify_runtime=False)
+                python_component(a,name,{name:entry},platform,root,verify_runtime=False,operation=operation)
                 raise dependency_error(missing)
             if entry.get('native'):
                 result = native_component(a, platform)
             elif a.repair:
                 result = repair_link(a.target, old, plan)
             else:
-                result = python_component(a,name,{name:entry},platform,root)
+                result = python_component(a,name,{name:entry},platform,root,operation=operation)
             if result == 'SKIPPED':
                 row['reason'] = 'verified existing installation outside the ownership registry'
             if result in ('INSTALLED','UPDATED'):
@@ -795,6 +948,8 @@ def main():
             if not prompt(a,entries,platform):
                 return 0
             only_plan = a.plan
+            if not only_plan:
+                require_write_access(a.target)
             report, result = run(a,entries,platform,plan=True)
             display(report)
             if only_plan:
@@ -807,6 +962,8 @@ def main():
             return 0
     plan = a.plan
     write = not plan and a.action != 'diagnose' and (a.action == 'install' or bool(owned_names(a.target)))
+    if write:
+        require_write_access(a.target)
     with manager_lock(a.target, write):
         report, result = run(a,entries,platform,plan=plan)
     if a.json:
@@ -855,7 +1012,7 @@ def repair_link(target, profile, plan):
     return 'REPAIRED'
 
 
-def python_component(a, name, entries, platform, root, *, verify_runtime=True):
+def python_component(a, name, entries, platform, root, *, verify_runtime=True, operation=None):
     old = owned(a.target,name)
     with tempfile.TemporaryDirectory(prefix='sci-apps-',dir=work_directory()) as tmp:
         work = Path(tmp)
@@ -872,6 +1029,8 @@ def python_component(a, name, entries, platform, root, *, verify_runtime=True):
             mode = 'verify' if a.action == 'diagnose' and verify_runtime else 'remove-plan'
             if a.action == 'remove' and not a.plan:
                 mode = 'remove'
+            if operation is not None:
+                operation.import_report(old, work)
             engine(old,ROOT,a.target,mode,work)
             if a.action == 'remove' and not a.plan:
                 statefile(a.target,name).unlink()
@@ -884,28 +1043,29 @@ def python_component(a, name, entries, platform, root, *, verify_runtime=True):
                 check_command(a.target,old)
                 engine(old,ROOT,a.target,'remove-plan',work)
             return 'READY'
-        new, source = build(name,entries[name],platform,root,work)
+        new, source = (build(name, entries[name], platform, root, work, operation=operation)
+                       if operation is not None else build(name, entries[name], platform, root, work))
+        payload.validate_profile(new)
+        if operation is not None:
+            operation.import_report(new, work)
         if old is not None:
             check_command(a.target,old)
             if release_path(a.target,old).stat().st_uid != a.target.stat().st_uid:
                 raise ValueError('payload ownership differs from the installation prefix')
-            engine(old,ROOT,a.target,'remove-plan',work)
             if old == new:
                 engine(old,ROOT,a.target,'verify',work)
                 return 'KEEP'
+            engine(old,ROOT,a.target,'remove-plan',work)
             if a.action != 'update':
                 raise ValueError('different installed release; use update')
-            specfile = work/'profile.json'
-            specfile.write_text(json.dumps(new))
-            payload.validate_profile(new)
             payload.validate(new,source/new['source'])
             release = release_path(a.target,new)
             if release != release_path(a.target,old) and (release.exists() or release.is_symlink()):
                 raise ValueError('new release path already exists: '+str(release))
         else:
             command = a.target/new['category']/name
-            engine(new,source,a.target,'plan',work)
-            if command.exists() or command.is_symlink():
+            if os.path.lexists(command) or os.path.lexists(release_path(a.target, new)):
+                engine(new,source,a.target,'plan',work)
                 return 'SKIPPED'
         if a.plan:
             return 'READY'
@@ -1209,6 +1369,48 @@ def native_recover(target, *, apply):
     journal.unlink()
 
 
+def stream_build(command, *, timeout, env, cwd, output, **identity):
+    """Forward Meson/Ninja's own output while retaining the temporary build log."""
+    phase = 'Meson configuration' if command[1] == 'setup' else 'Ninja compilation'
+    progress(f'cam-preview: {phase} started.')
+    start = time.monotonic()
+    decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+
+    def forward(data, *, final=False):
+        decoded = decoder.decode(data, final)
+        if decoded:
+            output.write(decoded)
+            output.flush()
+            print(decoded, end='', file=sys.stderr, flush=True)
+
+    with subprocess.Popen(command, env=env, cwd=cwd, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, start_new_session=True, **identity) as process:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = start + timeout - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    if not selector.select(min(remaining, 15)):
+                        progress(f'cam-preview: {phase}, {int(time.monotonic()-start)} s elapsed.')
+                        continue
+                    data = os.read(process.stdout.fileno(), 8192)
+                    if not data:
+                        break
+                    forward(data)
+            forward(b'', final=True)
+            result = process.wait(timeout=max(0, start+timeout-time.monotonic()))
+        except BaseException:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+    if result:
+        raise subprocess.CalledProcessError(result, command)
+
+
 def native_compile(source, final, work):
     build = work/'build'
     log = work/'build.log'
@@ -1218,7 +1420,7 @@ def native_compile(source, final, work):
                '-Dneon_flags=auto', '--wrap-mode=nodownload', '--prefix='+str(final), '--libdir=.',
                '-Dcpp_args=-Wno-error=deprecated-declarations', '-Dcpp_link_args=-Wl,-rpath,'+str(final)]
     identity = native_build_identity()
-    env = dict(os.environ, TMPDIR=str(work))
+    env = dict(os.environ, TMPDIR=str(work), PYTHONUNBUFFERED='1')
     if identity:
         # The build account cannot traverse the private checkout of a sudo caller.
         # The outer workspace and marker stay owned by the installing account.
@@ -1230,14 +1432,15 @@ def native_compile(source, final, work):
         source = snapshot
         build.mkdir()
         os.chown(build, identity['user'], identity['group'])
-        env = dict(PATH='/usr/bin:/bin', HOME=str(build), TMPDIR=str(build), LC_ALL='C.UTF-8')
+        env = dict(PATH='/usr/bin:/bin', HOME=str(build), TMPDIR=str(build),
+                   LC_ALL='C.UTF-8', PYTHONUNBUFFERED='1')
     with log.open('w') as output:
         try:
             for command, timeout in ((['meson','setup',str(build),str(source),*options], 180),
                                      (['meson','compile','-C',str(build),'-j','2','cam-preview',
                                        'egl-preview','drm-preview','core-postproc'], 900)):
-                subprocess.run(command, env=env, cwd=build if identity else work,
-                               stdout=output, stderr=subprocess.STDOUT, check=True, timeout=timeout, **identity)
+                stream_build(command, env=env, cwd=build if identity else work,
+                             output=output, timeout=timeout, **identity)
         except subprocess.SubprocessError as exc:
             raise ValueError('optional cam-preview Meson/Ninja build failed: '+str(exc)+'\n'+log.read_text(errors='replace')[-60000:]) from exc
     return build

@@ -157,7 +157,7 @@ class NativeLifecycle(unittest.TestCase):
         work.mkdir()
         ident = dict(user=65534, group=65534, extra_groups=[])
         with patch.object(apps, 'native_build_identity', return_value=ident), \
-             patch.object(os, 'chown'), patch.object(subprocess, 'run') as run:
+             patch.object(os, 'chown'), patch.object(apps, 'stream_build') as run:
             apps.native_compile(self.source, self.root/'prefix', work)
         self.assertEqual(len(run.call_args_list), 2)
         for call in run.call_args_list:
