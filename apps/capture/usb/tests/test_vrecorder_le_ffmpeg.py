@@ -49,7 +49,7 @@ def test_decode_command_scopes_time_base_to_null_output(tmp_path):
         le.decode_diagnostics(video, log, 'ffmpeg', timeout=17)
     assert run.call_args.args[0] == [
         'ffmpeg', '-hide_banner', '-v', 'warning', '-threads', '1', '-i', str(video),
-        '-map', '0:v:0', '-an', '-fps_mode', 'passthrough',
+        '-map', '0:v:0', '-map_metadata:s:v:0', '-1', '-an', '-fps_mode', 'passthrough',
         '-enc_time_base', '1:1000000', '-f', 'null', '-']
     assert run.call_args.kwargs['timeout'] == 17
     assert run.call_args.kwargs['stdout'] == subprocess.DEVNULL

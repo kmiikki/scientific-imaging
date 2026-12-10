@@ -86,6 +86,8 @@ def source_map(source, entries):
         names.add("apps/geometry/perspective/perspective_core.py")
     if "roi-camera-usb.py" in entries:
         names.add("apps/roi/editor/roi-select.py")
+        for directory in ("apps/capture/usb/camera_shared", "apps/capture/usb/capture_common"):
+            names.update(p.relative_to(source).as_posix() for p in (source / directory).glob("*.py"))
     if "vrecorder_le.py" in entries:
         names.update(("apps/capture/usb/tools/windows_le_smoke.py", "apps/capture/usb/tools/windows_le_smoke.ps1"))
     if "plot_awb.py" in entries:

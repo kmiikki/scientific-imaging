@@ -466,7 +466,10 @@ class Tests(unittest.TestCase):
         def manual(s):
             shot=s.take()
             self.assertEqual(shot.camera_record['exposure']['requested_us'],25000)
-            self.assertEqual(len(shot.camera_record['config_sources']),1)
+            p, _ = s.save(shot)
+            record = json.loads(p.with_suffix('.json').read_text())
+            self.assertEqual(len(record['camera']['config_sources']), 1)
+            self.assertNotIn(str(self.cwd), json.dumps(record))
         self.session(manual)
         def automatic(s):
             self.assertIsNone(s.cap.manual_us)
@@ -732,7 +735,7 @@ assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
             self.assertEqual(pair['sensor_timestamp_ns'],row['reference_sensor_ns'])
             self.assertLess(row['reference_sensor_ns'],row['still_sensor_ns'])
             meta=json.loads((case/row['metadata']).read_text())
-            self.assertEqual(meta['version'],'0.2.0')
+            self.assertEqual(meta['version'],'0.2.1')
             gap = row['still_sensor_ns'] - row['reference_sensor_ns']
             self.assertEqual(row['sensor_delta_ns'], gap)
             self.assertEqual(meta['camera']['wysiwyg']['sensor_delta_ns'], gap)
@@ -967,14 +970,17 @@ assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
             for angle in (0,90,180,270):
                 prefix=f'angle-{fmt}-{angle}'
                 with patch.object(cv2,'namedWindow',side_effect=AssertionError('headless opened GUI')):
-                    self.session(lambda _:self.fail(),'--once','--rotate',str(angle),'--format',fmt,
-                                 '--prefix',prefix,'--no-datetime','--number','1','--capture','roi')
+                    fake = self.session(lambda _:self.fail(),'--once','--rotate',str(angle),'--format',fmt,
+                                        '--prefix',prefix,'--no-datetime','--number','1','--capture','roi')
                 path=self.cwd/'output'/(prefix+'-0001.'+fmt)
                 meta=json.loads(path.with_suffix('.json').read_text())
                 x,y,w,h=meta['saved_xywh']
                 self.assertEqual((x,y,w,h),(101,75,27,21))
                 yy,xx=np.indices((h,w))
-                native=np.dstack((xx+x,yy+y,(xx+x+yy+y+meta['camera']['frame_metadata']['TestPixel'])%256)).astype(np.uint8)
+                paired = next(request.metadata for request in fake.requests
+                              if request.metadata['SensorTimestamp'] == meta['sensor_timestamp_ns'])
+                self.assertNotIn('TestPixel', meta['camera']['frame_metadata'])
+                native=np.dstack((xx+x,yy+y,(xx+x+yy+y+paired['TestPixel'])%256)).astype(np.uint8)
                 expected=np.rot90(native,-angle//90)
                 decoded=cv2.imread(str(path))
                 self.assertEqual(meta['rotation_cw_degrees'],angle)
@@ -1276,7 +1282,14 @@ assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
         (p,)=list((self.cwd/'output').glob('*.json'))
         meta=json.loads(p.read_text())
         self.assertEqual(cv2.imread(str(p.with_suffix('.jpg'))).shape,(96,128,3))
-        self.assertEqual(meta['camera']['camera']['id'],'camera-A')
+        self.assertEqual(meta['camera']['camera']['model'], 'test-hq')
+        self.assertNotIn('id', meta['camera']['camera'])
+        from PIL import Image
+        with Image.open(p.with_suffix('.jpg')) as image:
+            exif = image.getexif()
+            self.assertEqual(exif[272], 'test-hq')
+            actual = meta['camera']['frame_metadata']['ExposureTime']
+            self.assertAlmostEqual(float(exif.get_ifd(34665)[33434]), actual / 1e6)
         self.assertEqual(meta['camera']['sensor_mode']['size'],[128,96])
         for key in ('acquisition_ns','settle_verify_ns','roi_ns','analysis_ns','cycle_ns','encode_ns','image_write_ns'):
             self.assertGreater(meta['timing_ns'][key],0)

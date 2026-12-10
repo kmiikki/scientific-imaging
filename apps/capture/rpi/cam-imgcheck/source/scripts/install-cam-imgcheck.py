@@ -24,7 +24,7 @@ def runtime_files():
     for name in ('camera_common','roi_common','camera_rpi','cli_input'):
         yield SHARED/(name+'.py'), Path('rpi_preview')/(name+'.py')
     for directory, names in (
-            ('camera_shared',('__init__','camera_common','camera_preview','camera_session','exposure_stats','roi','roi_common')),
+            ('camera_shared',('__init__','camera_common','camera_preview','camera_session','dataset_metadata','exposure_stats','image_metadata','roi','roi_common')),
             ('capture_common',('__init__','files','logfile','values'))):
         for name in names:
             component=Path(directory)/(name+'.py')

@@ -28,8 +28,10 @@ from rpi_still_backend import StillCapture
 import rpi_still_storage as storage
 from camera_shared.camera_preview import shortcut_panel
 from camera_shared.iso import iso_to_analogue_gain
+from camera_shared.dataset_metadata import portable_config_sources, portable_request_metadata, portable_roi
+from camera_shared.image_metadata import capture_metadata, resolve_attribution
 
-VERSION = '1.1.0'
+VERSION = '1.1.1'
 
 
 def positive(value):
@@ -103,7 +105,10 @@ def parser():
     p.add_argument('--preview-view', choices=('follow', 'roi', 'fov'), default='follow')
     p.add_argument('--format', choices=('jpg', 'png'))
     p.add_argument('--quality', type=int)
-    p.add_argument('--artist')
+    p.add_argument('--artist', help='optional image author, or empty to disable artist.txt')
+    p.add_argument('--copyright', help='optional image copyright notice')
+    p.add_argument('--legacy-copyright', action=argparse.BooleanOptionalAction, default=None,
+                   help='use Artist as Copyright when no independent notice is configured')
     r = p.add_mutually_exclusive_group()
     r.add_argument('--roi', type=Path)
     r.add_argument('--fov', action='store_true')
@@ -208,7 +213,12 @@ def settings_for(args, camera, modes):
         put(capture['still'], name, getattr(args, name))
     if args.csv is not None:
         put(capture['still'], 'metadata_mode', 'csv' if args.csv else 'json')
-    put(capture, 'artist', args.artist)
+    if 'artist' not in tree.get('capture', {}):
+        capture.pop('artist', None)
+    for name in ('artist', 'copyright', 'legacy_copyright'):
+        put(capture, name, getattr(args, name))
+    capture['artist'], _ = resolve_attribution(capture.get('artist'), '')
+
     for name, attr in (('enabled', 'preview'), ('fullscreen', 'fullscreen'), ('text', 'text')):
         put(capture['preview'], name, getattr(args, attr))
     for name in ('rotate', 'grayscale', 'inverse'):
@@ -273,6 +283,8 @@ def settings_for(args, camera, modes):
         put(settings['image'], 'quality', ask('JPEG quality 1..100', settings['image']['quality'], bounded_int(1, 100)), 'interactive')
         put(capture, 'artist', ask('Artist', capture['artist']), 'interactive')
         put(capture['still'], 'metadata_mode', ask('Metadata json/csv', capture['still']['metadata_mode'], choice('json', 'csv')), 'interactive')
+    capture['artist'], capture['copyright'] = resolve_attribution(
+        capture['artist'], capture.get('copyright'), legacy_copyright=capture.get('legacy_copyright', False))
     settings['resolution'] = dict(zip(('width', 'height'), resolution))
     exp.setdefault('auto', True)
     wb.setdefault('auto', True)
@@ -403,34 +415,50 @@ def update_settings(config, cap):
         settings['white_balance'].update(rgain=red, bgain=blue)
 
 
-def make_snapshot(config, camera, record, image, received, number, session_id, log, started, start_mono, args, report):
+def make_snapshot(config, camera, record, image, received, number, session_id, log, started, start_mono, args):
     still = config['capture']['still']
     stem = f'{session_id}_{number:0{still["digits"]}d}'
     snapshot = common.committed_config(config['tree'], 'rpi', tool='camera.py', stem=stem, hardware_key=camera['key'])
     name = storage.image_name(number, still, config['settings']['image']['format'])
     meta = f'rpicam-{stem}.json'
-    snapshot['general']['output_dir'] = report.path(config['directory'])
-    snapshot['config_meta'].update(tool_version=VERSION, sources=[report.path(p) for p in config['sources']],
-                                  overrides=deepcopy(config['overrides']), path_style='absolute' if args.absolute_paths else 'relative')
-    snapshot['session'].update(id=session_id, serial=camera.get('id'), started_at=started,
+    snapshot['general']['output_dir'] = '.'
+    for settings in (snapshot['defaults'], *snapshot['cameras'].values()):
+        if 'roi' in settings:
+            settings['roi'] = portable_roi(settings['roi'])
+    snapshot['config_meta'].update(tool_version=VERSION, sources=config['portable_sources'],
+                                  overrides=deepcopy(config['overrides']), path_style='dataset-relative')
+    camera_identity = {key: camera[key] for key in ('model', 'key', 'num') if key in camera}
+    record = dict(record, camera=camera_identity,
+                  frame_metadata=portable_request_metadata(record['frame_metadata']))
+    snapshot['session'].update(id=session_id, started_at=started,
         capture={'number': number, 'number_text': f'{number:0{still["digits"]}d}', 'image_file': name,
                  'snapshot_file': meta, 'log_file': log.name, 'frame_received_at': received,
                  'elapsed_s': time.monotonic()-start_mono, 'width': image.shape[1], 'height': image.shape[0]},
         readback={'observed_at': received, 'synchronized_with_image': True,
-                  'controls': record['frame_metadata'], 'camera': deepcopy(camera), 'details': record},
-        applied_roi=deepcopy(config['roi']),
+                  'controls': record['frame_metadata'], 'camera': camera_identity, 'details': record},
+        applied_roi=portable_roi(config['roi']),
         options={'force': args.force, 'once': args.once, 'interactive': args.interactive,
-                 'roi_source': config['roi_source'], 'requested_iso': config['requested_iso'],
+                 'roi_source': config['portable_roi_source'], 'requested_iso': config['requested_iso'],
                  'af_request': {k: getattr(args, k) for k in ('af_mode', 'af_lock', 'focus_distance', 'lens_position')},
                  'sensor_mode': record['sensor_mode'], 'stream_configuration': record['stream_configuration'],
                  'focus_distance_is_nominal': True, 'active_controls': record.get('requested_controls')})
     return json_safe(snapshot), name, meta
 
 
-def write_shot(directory, image, snapshot, name, meta, settings, artist, force, csv_state):
+def write_shot(directory, image, snapshot, name, meta, settings, attribution, force, csv_state):
     # Runs in one worker; all arrays, settings and metadata are owned copies.
     snapshot['session']['capture']['save_started_at'] = datetime.now().astimezone().isoformat(timespec='milliseconds')
-    image_bytes = storage.encode_image(image, settings['format'], settings['quality'], artist)
+    session = snapshot['session']
+    capture = session['capture']
+    readback = session['readback']
+    metadata = capture_metadata(
+        software=f'Camera RPi {VERSION}', acquired_at=capture['frame_received_at'],
+        camera=readback['camera'], actual=readback['controls'],
+        session_id=session['id'], number=capture['number'],
+        white_balance_mode=readback['details'].get('white_balance', {}).get('mode'))
+    artist, copyright_notice = attribution
+    image_bytes = storage.encode_image(image, settings['format'], settings['quality'], artist,
+                                       metadata=metadata, copyright=copyright_notice)
     snapshot['session']['capture']['encoded_at'] = datetime.now().astimezone().isoformat(timespec='milliseconds')
     if csv_state is not None:
         snapshot['session']['capture']['csv_file'] = csv_state['filename']
@@ -539,6 +567,12 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
         still = capture['still']
         session_id, directory, log = storage.create_session_paths(config['directory'], still, force=args.force)
         config['directory'] = directory
+        config['portable_sources'] = portable_config_sources(config['sources'], root=directory)
+        roi_source = config['roi_source']
+        config['portable_roi_source'] = (
+            portable_config_sources([roi_source], root=directory)[0]
+            if roi_source and roi_source != 'rpicam.json embedded ROI' else roi_source)
+        attribution = capture['artist'], capture['copyright']
         report.attach(log)
         width, height = config['resolution']
         report.write(f'Camera RPi {VERSION} | {camera["model"]} #{camera["num"]} | {width}x{height} still')
@@ -607,9 +641,9 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
                 update_settings(config, cap)
                 image = saved_image(full, settings, bounds)
                 snapshot, name, meta = make_snapshot(config, camera, record, image, received, number,
-                    session_id, log, started, start_mono, args, report)
+                    session_id, log, started, start_mono, args)
             return write_shot(directory, image, snapshot, name, meta,
-                deepcopy(settings['image']), capture['artist'], args.force, csv_state)
+                deepcopy(settings['image']), attribution, args.force, csv_state)
 
         def save_paused(number):
             # The preview record belongs to this lores frame even after a
@@ -619,13 +653,13 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
             region = preview_bounds(bounds, config['resolution'], frame.shape) if roi_view else None
             image = saved_image(frame, settings, region)
             snapshot, name, meta = make_snapshot(config, camera, record, image, frame_received, number,
-                session_id, log, started, start_mono, args, report)
+                session_id, log, started, start_mono, args)
             snap = snapshot['session']
             snap['capture'].update(pixel_source='paused-preview', preview_xywh=region)
             if region is None:
                 snap['applied_roi'] = None
             return executor.submit(write_shot, directory, image, snapshot, name, meta,
-                deepcopy(settings['image']), capture['artist'], args.force, csv_state)
+                deepcopy(settings['image']), attribution, args.force, csv_state)
 
         def render():
             nonlocal window_aspect

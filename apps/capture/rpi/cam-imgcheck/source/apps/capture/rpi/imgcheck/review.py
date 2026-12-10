@@ -15,6 +15,8 @@ from rpi_still.rpi_still_deps import load, ROOT, INSTALLED_ROOT, encode_image
 from camera_shared.camera_common import validate_filename_part
 from camera_shared.camera_preview import crop_image, rotate_image
 from camera_shared.exposure_stats import ChannelRule, analyze_roi
+from camera_shared.dataset_metadata import portable_config_sources, portable_request_metadata, portable_roi
+from camera_shared.image_metadata import capture_metadata, public_camera_identity
 from capture_common.files import atomic_bytes, json_bytes
 from .photometry import compare
 from .regions import Region, scaler_crop, stream_rect
@@ -96,8 +98,9 @@ def sensor_delta_ns(reference_ns, still_ns):
 
 
 class Session:
-    def __init__(self, cap, regions, args):
+    def __init__(self, cap, regions, args, *, attribution=('', '')):
         self.cap, self.regions, self.args = cap, regions, args
+        self.artist, self.copyright = attribution
         self.last = None
         self.fast_metrics = None
         self.fast_analysis_ns = None
@@ -258,7 +261,6 @@ class Session:
         record['aperture'] = {'user_f_number': self.args.aperture,
                               'reported_aperture': md.get('Aperture')}
         record['wysiwyg'] = {'result':'no displayed reference'}
-        record['config_sources'] = list(self.config_paths)
         record['af_window'] = deepcopy(self.af_window)
         observed = record['frame_metadata'].get('AfWindows')
         if observed is not None:
@@ -292,7 +294,14 @@ class Session:
         saved_rect = (stream_rect(shot.saved_area.xywh, shot.saved_area.size, shot.image.shape)
                       if paused else shot.saved_area.xywh)
         pixels = rotate_image(crop_image(shot.image, saved_rect), rotation)
-        payload = encode_image(pixels, args.format, args.quality, '')
+        capture = shot.camera_record
+        camera = public_camera_identity(capture.get('camera'))
+        metadata = capture_metadata(
+            software=f'cam-imgcheck.py {VERSION}', acquired_at=shot.received,
+            camera=camera, actual=capture['frame_metadata'], number=self.number,
+            white_balance_mode=capture.get('white_balance', {}).get('mode'))
+        payload = encode_image(pixels, args.format, args.quality, self.artist,
+                               metadata=metadata, copyright=self.copyright)
         encoded = perf_counter_ns()
         atomic_bytes(image, payload)
         written = perf_counter_ns()
@@ -300,17 +309,36 @@ class Session:
         try:
             ref_digest=None
             if ref_file:
-                ref_bytes=encode_image(rotate_image(shot.reference_image,rotation),'png',args.quality,'')
+                reference = capture['wysiwyg']
+                ref_metadata = capture_metadata(
+                    software=f'cam-imgcheck.py {VERSION}', acquired_at=reference['reference_received'],
+                    camera=camera, actual=reference['reference_metadata'], number=self.number)
+                ref_bytes = encode_image(rotate_image(shot.reference_image, rotation), 'png',
+                                         args.quality, self.artist, metadata=ref_metadata,
+                                         copyright=self.copyright)
                 atomic_bytes(ref_file,ref_bytes)
                 published_ref=True
                 ref_digest=hashlib.sha256(ref_bytes).hexdigest()
             timing = dict(shot.timing, encode_ns=encoded-start, image_write_ns=written-encoded)
+            roi = shot.region.record()
+            if roi['path']:
+                provenance = portable_config_sources(
+                    [{'path': roi['path'], 'role':'roi', 'sha256': roi['sha256']}], root=directory)[0]
+                roi['path'] = provenance.get('path')
+            roi['original'] = portable_roi(roi['original'])
+            portable_capture = dict(capture, camera=camera,
+                                    frame_metadata=portable_request_metadata(capture['frame_metadata']),
+                                    config_sources=portable_config_sources(self.config_paths, root=directory))
+            wysiwyg = capture.get('wysiwyg', {})
+            if 'reference_metadata' in wysiwyg:
+                portable_capture['wysiwyg'] = dict(
+                    wysiwyg, reference_metadata=portable_request_metadata(wysiwyg['reference_metadata']))
             metadata = dict(program='cam-imgcheck.py', version=VERSION, image=image.name,
                             reference_png=ref_file.name if ref_file else None, reference_sha256=ref_digest,
                             image_format=args.format, jpeg_quality=args.quality if args.format=='jpg' else None,
                             image_sha256=hashlib.sha256(payload).hexdigest(),
                             capture_requested=args.capture, capture_area='fov' if shot.saved_area.source=='fov' else 'roi',
-                            roi=shot.region.record(), saved_xywh=saved_rect,
+                            roi=roi, saved_xywh=saved_rect,
                             rotation_cw_degrees=rotation,
                             saved_xywh_space=('preview lores' if paused and shot.camera_record['pixel_source'] == 'lores'
                                               else 'native main'),
@@ -322,7 +350,7 @@ class Session:
                             sensor_timestamp_ns=shot.camera_record['frame_metadata'].get('SensorTimestamp'),
                             verified_exposure_start_wall_time=None,
                             saved_at=datetime.now().astimezone().isoformat(timespec='microseconds'),
-                            camera=shot.camera_record, analysis=shot.metrics, timing_ns=timing)
+                            camera=portable_capture, path_style='dataset-relative', analysis=shot.metrics, timing_ns=timing)
             if paused:
                 metadata['saved_native_xywh'] = shot.saved_area.xywh
             atomic_bytes(sidecar, json_bytes(metadata))

@@ -3,9 +3,13 @@ import importlib.util
 from contextlib import redirect_stdout, redirect_stderr
 import csv
 import errno
+from fractions import Fraction
+import hashlib
 import io
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -15,6 +19,7 @@ from unittest.mock import patch, Mock
 from types import SimpleNamespace
 
 import numpy as np
+from PIL import Image
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -282,6 +287,104 @@ class TimelapseTests(unittest.TestCase):
             self.assertEqual(item['metadata']['SensorTimestamp'], 100)
             self.assertEqual(item['requested_iso'], 200)
 
+    def test_embedded_exposure_matches_delivered_pixels_after_dataset_move(self):
+        fakes = camera_fakes()
+
+        class VaryingExposureCamera(fakes.FakeCamera):
+            def wait(self, job, timeout):
+                self.metadata_override = {
+                    'ExposureTime': 10_000 + 250 * len(self.requests),
+                    'DeviceId': '/home/privateuser/lab/device',
+                    'Credential': 'private-fixture-token',
+                }
+                return super().wait(job, timeout)
+
+        fake = VaryingExposureCamera()
+        cameras = [dict(camera, id='/home/privateuser/lab/device') for camera in fakes.CAMERAS]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = root / 'private-original-directory'
+            working = root / 'private-original-working-directory'
+            working.mkdir()
+            config = working / 'tlcam-rpi.json'
+            config.write_text(json.dumps({
+                'schema_version': '1.0', 'program': 'tlcam-rpi.py',
+                'settings': {'output': {'prefix': 'sample-', 'first_number': 42}},
+            }))
+            (working / 'artist.txt').write_text('Ääkkönen', encoding='utf-8')
+            roi = app.still.roi.create_roi(128, 96, 0, 0, 64, 48, selection={
+                'reference': '/home/privateuser/lab/selection-source.jpg',
+            })
+            roi_file = working / 'private-original-roi.json'
+            roi_file.write_text(json.dumps(roi))
+            args = app.parse_args(['--camera', '7', '--output-dir', str(base), '--roi', str(roi_file),
+                                   '--auto-start', '--no-preview', '--interval', '.18', '--max-frames', '2',
+                                   '--format', 'jpg', '--legacy-copyright'])
+            error = io.StringIO()
+            with patch.dict(sys.modules, libcamera=fakes.LC), patch('os.getcwd', return_value=str(working)), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(error):
+                result = app.run(args, cameras=cameras, factory=lambda _: fake, sync=lambda _: None)
+            self.assertEqual(result, 0, error.getvalue())
+            self.assertTrue(fake.closed)
+            self.assertTrue(all(request.released for request in fake.requests))
+            moved = next(base.iterdir()).rename(root / 'moved-and-renamed')
+            base.rmdir()
+            shutil.rmtree(working)
+            session_path = next(path for path in moved.glob('tlcam-*.json') if not path.name.endswith('-first-image.json'))
+            document = json.loads(session_path.read_text())
+            self.assertEqual(document['schema_version'], '1.1')
+            details = document['session']
+            self.assertEqual(details['output_directory'], '.')
+            self.assertEqual(document['settings']['output']['base_dir'], '.')
+            self.assertEqual(details['config_sources'][0]['role'], 'timelapse')
+            self.assertNotIn('path', details['config_sources'][0])
+            self.assertEqual(len(details['config_sources'][0]['sha256']), 64)
+            self.assertEqual(details['config_sources'][1]['role'], 'roi')
+            self.assertEqual(document['settings']['roi']['roi']['absolute']['width'], 64)
+            self.assertNotIn('reference', document['settings']['roi']['selection'])
+            for record_file in (*moved.glob('*.json'), *moved.glob('*.jsonl'), *moved.glob('*.csv')):
+                self.assertNotRegex(record_file.read_text(), 'private-original|privateuser|private-fixture-token')
+            records = [json.loads(line) for line in (moved / details['files']['frames']).read_text().splitlines()]
+            self.assertEqual([frame['number'] for frame in records], [42, 43])
+            self.assertNotEqual(records[0]['reported_exposure_us'], records[1]['reported_exposure_us'])
+            for frame in records:
+                request = next(request for request in fake.requests
+                               if request.metadata['SensorTimestamp'] == frame['metadata']['SensorTimestamp'])
+                payload = (moved / frame['filename']).read_bytes()
+                self.assertEqual(hashlib.sha256(payload).hexdigest(), frame['sha256'])
+                with Image.open(io.BytesIO(payload)) as image:
+                    self.assertEqual(image.getpixel((0, 0)), (request.metadata['TestPixel'],) * 3)
+                    self.assertEqual(image.size, (64, 48))
+                    exposure = image.getexif().get_ifd(34665)[33434]
+                    self.assertEqual(Fraction(exposure), Fraction(request.metadata['ExposureTime'], 1_000_000))
+                self.assertIn('Ääkkönen'.encode(), payload)
+                self.assertIn(b'<dc:rights>', payload)
+
+            def audit(source):
+                return subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/tools/verify-timelapse.py'),
+                                       str(source), '--expect-count', '2',
+                                       '--expect-final-sha256', records[-1]['sha256']],
+                                      cwd=root, text=True, capture_output=True)
+
+            verify = audit(moved)
+            self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+            # Exercise path reading of version 1.0 on a synthetic copy only.
+            historical = root / 'historical'
+            shutil.copytree(moved, historical)
+            document['schema_version'] = '1.0'
+            details['files']['frames'] = '/obsolete/original/' + details['files']['frames']
+            details['files']['images'] = 'Z:\\obsolete\\original\\' + details['files']['images']
+            (historical / session_path.name).write_text(json.dumps(document))
+            verify = audit(historical)
+            self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+            image = moved / records[-1]['filename']
+            untracked = moved / 'sample-0044.jpg'
+            shutil.copyfile(image, untracked)
+            self.assertEqual(audit(moved).returncode, 1)
+            untracked.unlink()
+            image.write_bytes(image.read_bytes() + b'modified after hash')
+            self.assertEqual(audit(moved).returncode, 1)
+
     def test_lores_latest_frame_pause_off_deadline_and_callback_error(self):
         settings = {'transforms': {'rotate': 0, 'grayscale': False, 'inverse': False}}
         window = SimpleNamespace(show=Mock(), close=Mock(), is_closed=lambda: False)
@@ -329,6 +432,39 @@ class TimelapseTests(unittest.TestCase):
             self.assertFalse(view.enabled)
             self.assertEqual(view.service(8), 8)
             window.close.assert_called_once_with()
+
+    def test_preview_fps_adjusts_while_paused_and_off(self):
+        settings = {'transforms': {'rotate': 0, 'grayscale': False, 'inverse': False}}
+        window = SimpleNamespace(show=Mock(), close=Mock(), is_closed=lambda: False)
+        view = TimelapsePreview(True, settings, (8, 8), None, window_factory=lambda *a, **k: window)
+        view.period = 1 / 4
+        view.show(np.zeros((8, 8, 3), np.uint8))
+        with patch('cv2.waitKey') as key:
+            for command, fps, paused, off in [(']', 5, False, False), ('p', 5, True, False),
+                                               ('[', 3, True, False), ('o', 3, False, True),
+                                               (']', 5, False, True), ('o', 5, False, False)]:
+                key.return_value = ord(command)
+                view.service()
+                self.assertEqual(1 / view.period, fps)
+                self.assertEqual((view.paused, view.off), (paused, off))
+                self.assertIn(f'Preview limit {fps} fps', window.show.call_args.args[1])
+        self.assertTrue(view.enabled)
+        window.close.assert_not_called()
+        self.assertEqual(view.live_renders, 0)
+
+    def test_terminal_rows_show_date_and_offset_only_on_change(self):
+        label = None
+        out = io.StringIO()
+        with redirect_stdout(out):
+            for number, stamp in enumerate(('2026-12-10T23:59:54+02:00', '2026-12-10T23:59:59+02:00',
+                                            '2026-12-11T00:00:04+02:00'), 1):
+                label = app.print_image_row({'ts_iso': stamp, 'number': number, 'time': 5 * number,
+                                             'latency_s': '0.202999987'}, 4, label)
+        text = out.getvalue()
+        self.assertEqual(text.count('UTC+0200'), 2)
+        self.assertIn('0002    23:59:59', text)
+        self.assertIn('0.203 s', text)
+        self.assertNotIn('0.202999987', text)
 
     def test_preview_fov_roi_geometry_and_initial_window_guard(self):
         window = SimpleNamespace(name='tlcam', screen=(1280, 720), normal=(900, 600),

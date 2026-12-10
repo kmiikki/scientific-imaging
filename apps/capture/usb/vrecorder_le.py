@@ -4,7 +4,7 @@ if __name__ == "__main__":
     import sys
 
     if sys.argv[1:] == ["--version"]:
-        print("vrecorder_le.py 0.1.0")
+        print("vrecorder_le.py 0.1.1")
         raise SystemExit(0)
 
 from vrecorder.le_cli import main

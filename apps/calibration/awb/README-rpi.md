@@ -1,4 +1,4 @@
-# Optimal AWB — Picamera2 prototype v0.4.2
+# Optimal AWB — Picamera2 v0.4.3
 
 By Kim Miikki. Continuation of the original
 [awbgains.py](https://github.com/kmiikki/rpi-camera/blob/master/python/awbgains.py).
@@ -10,11 +10,17 @@ settling. v0.4.1 adds native ROI images; that new saving path has host tests but
 still needs a Pi run. Fast remains experimental; the office runs used different
 ROIs and uncontrolled illumination and do not establish equivalent accuracy.
 
+Trial PNGs carry the reported exposure, gains, camera model and timing from
+the final accepted sample. The comparison PNG records the source sample with
+the dimensions of the derived image. Use `--artist` and `--copyright` for
+optional attribution. A working-directory `artist.txt` can supply Artist, and
+`--legacy-copyright` can reuse Artist for Copyright.
+
 ## Start on the Pi
 
 Extract the whole archive into a new directory and keep v0.3 for reference.
 Use the system Python: the activated Conda/hybrid environment previously lacked
-NumPy. Picamera2/libcamera, NumPy, SciPy and OpenCV are required; Matplotlib is
+NumPy. Picamera2/libcamera, NumPy, SciPy, Pillow and OpenCV are required; Matplotlib is
 needed only for plots. Tkinter is optional for display-size detection.
 
 ```bash

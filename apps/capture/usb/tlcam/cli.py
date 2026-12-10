@@ -49,7 +49,10 @@ def parser():
     p.add_argument("--start", type=int)
     p.add_argument("--format", choices=("jpg", "png"))
     p.add_argument("--quality", type=int)
-    p.add_argument("--artist")
+    p.add_argument("--artist", help="optional image author, or empty to disable artist.txt")
+    p.add_argument("--copyright", help="optional image copyright notice")
+    p.add_argument("--legacy-copyright", action=argparse.BooleanOptionalAction, default=None,
+                   help="use Artist as Copyright when no independent notice is configured")
     p.add_argument("--roi", type=Path)
     p.add_argument("--fov", action="store_true")
     p.add_argument("--motion-interval", type=float)
@@ -91,7 +94,7 @@ def overrides(args):
         "preview_width":"preview.width", "preview_fps":"preview.max_fps", "preview_view":"preview.view",
         "pretty":"terminal.pretty", "preview":"preview.enabled", "output_dir":"output.base_dir", "datetime_dir":"output.datetime_dir",
         "name":"output.name", "prefix":"output.prefix", "digits":"output.digits", "start":"output.first_number",
-        "format":"output.format", "quality":"output.jpeg_quality", "artist":"output.artist",
+        "format":"output.format", "quality":"output.jpeg_quality", "artist":"output.artist", "copyright":"output.copyright", "legacy_copyright":"output.legacy_copyright",
         "camera_key":"camera.selector.key", "device":"camera.selector.device",
         "exposure":"camera.settings.exposure.exposure_ms", "gain":"camera.settings.exposure.gain",
         "auto_exposure":"camera.settings.exposure.auto", "ct":"camera.settings.white_balance.ct_k",

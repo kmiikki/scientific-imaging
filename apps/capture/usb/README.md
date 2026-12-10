@@ -1,4 +1,4 @@
-# tlcam-usb.py — shared camera architecture (0.5.5)
+# tlcam-usb.py — shared camera architecture (0.5.6)
 
 This release refactors the tested 0.4.7 capture implementation into shared
 packages for tlcam, vrecorder and a future RPi CSI camera backend.
@@ -251,6 +251,25 @@ Missed active targets during recovery are logged as camera-unavailable drops.
 Readback errors are logged separately; a broken connection is handled by the next
 acquisition attempt. File-writing errors stop the session and preserve already
 published images.
+
+## Metadata in still images
+
+Camera USB and USB Timelapse embed the reported camera model, image dimensions,
+application version and frame delivery time in JPEG and PNG. The OpenCV UVC
+backend supplies a host receipt timestamp. Settings and asynchronous control
+readback stay in measurement records. Image files omit unverified per-frame
+exposure, gain, ISO and sensor timestamps.
+
+Use `--artist`, `--copyright` or the corresponding camera configuration
+fields to attribute saved images. The first line of `artist.txt` in the start
+directory supplies an optional default Artist. `--legacy-copyright` reuses it
+for Copyright when no independent value has been set. JPEG uses EXIF for ASCII
+attribution and XMP for Unicode. PNG also provides Author and Copyright text.
+
+The measurement directory is the base for image, log and local configuration
+references. External configuration sources are identified by their hashes.
+USB Timelapse image CSV records include `frame_received_at` and the SHA-256
+of the published metadata-bearing image.
 
 ## Files and timing
 

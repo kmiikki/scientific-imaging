@@ -1,5 +1,6 @@
 """Read the selected release manifest, validate files and perform offline checks."""
 import argparse
+import errno
 import fcntl
 import hashlib
 import importlib.util
@@ -86,33 +87,89 @@ def contents(root, name):
     return path.read_bytes()
 
 
-def validate(p, root, installed=False):
+def check_entry(data, digest, path, interpreter):
+    header, separator, body = data.partition(b'\n')
+    require(header == ('#!'+interpreter).encode() and separator, f'unexpected shebang: {path}')
+    standard = b'#!/usr/bin/env python3\n'+body
+    require(hashlib.sha256(standard).hexdigest() == digest, f'checksum mismatch: {path}')
+
+
+def validate_installed(p, root, verified=None):
+    clean_path(root)
+    if verified is None:
+        verified = {}
+    owner = root.lstat().st_uid
+    expected = p['files']
+    directories = set()
+    for name in expected:
+        parent = name.rpartition('/')[0]
+        while parent and parent not in directories:
+            directories.add(parent)
+            parent = parent.rpartition('/')[0]
+    executables = {*p.get('native_executables', []), p['entry']}
+    actual = set()
+    fd_flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+    def scan(directory, base):
+        require(stat.S_IMODE(os.fstat(directory).st_mode) == 0o755, f'incorrect permissions: {root/base}')
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                relative_name = base+'/'+entry.name if base else entry.name
+                path = root/relative_name
+                info = entry.stat(follow_symlinks=False)
+                require(not stat.S_ISLNK(info.st_mode), f'unexpected symlink: {path}')
+                require(info.st_uid == owner, f'incorrect ownership: {path}')
+                if stat.S_ISDIR(info.st_mode):
+                    require(relative_name in directories, f'unexpected directory: {path}')
+                    child = os.open(entry.name, fd_flags | os.O_DIRECTORY, dir_fd=directory)
+                    try:
+                        current = os.fstat(child)
+                        require(os.path.samestat(info, current) and current.st_uid == owner,
+                                f'payload changed: {path}')
+                        scan(child, relative_name)
+                    finally:
+                        os.close(child)
+                    continue
+                require(stat.S_ISREG(info.st_mode) and relative_name in expected, 'installed file list differs')
+                mode = 0o755 if relative_name in executables else 0o644
+                require(stat.S_IMODE(info.st_mode) == mode, f'incorrect permissions: {path}')
+                actual.add(relative_name)
+                fingerprint = (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
+                if relative_name != p['entry'] and (digest := verified.get(fingerprint)) is not None:
+                    require(digest == expected[relative_name], f'checksum mismatch: {path}')
+                    continue
+                with os.fdopen(os.open(entry.name, fd_flags, dir_fd=directory), 'rb') as stream:
+                    before = os.fstat(stream.fileno())
+                    require(os.path.samestat(info, before) and before.st_ctime_ns == info.st_ctime_ns,
+                            f'payload changed: {path}')
+                    data = stream.read()
+                    require(os.fstat(stream.fileno()).st_ctime_ns == before.st_ctime_ns,
+                            f'payload changed: {path}')
+                if relative_name == p['entry']:
+                    check_entry(data, expected[relative_name], path, p['interpreter'])
+                else:
+                    digest = hashlib.sha256(data).hexdigest()
+                    require(digest == expected[relative_name], f'checksum mismatch: {path}')
+                    verified[fingerprint] = digest
+
+    directory = os.open(root, fd_flags | os.O_DIRECTORY)
+    try:
+        require(os.fstat(directory).st_uid == owner, f'incorrect ownership: {root}')
+        scan(directory, '')
+    finally:
+        os.close(directory)
+    require(actual == set(expected), 'installed file list differs')
+
+
+def validate(p, root, installed=False, *, verified=None):
     if installed:
-        clean_path(root)
-        owner = root.stat().st_uid
-        require(stat.S_IMODE(root.stat().st_mode) == 0o755, f'incorrect permissions: {root}')
-        actual = set()
-        for f in root.rglob('*'):
-            require(not f.is_symlink(), f'unexpected symlink: {f}')
-            require(f.stat().st_uid == owner, f'incorrect ownership: {f}')
-            if f.is_dir():
-                require(stat.S_IMODE(f.stat().st_mode) == 0o755, f'incorrect permissions: {f}')
-                require(any(n.startswith(str(f.relative_to(root))+'/') for n in p['files']), f'unexpected directory: {f}')
-            else:
-                actual.add(str(f.relative_to(root)))
-        require(actual == set(p['files']), 'installed file list differs')
+        validate_installed(p, root, verified)
+        return
     for name, sha in p['files'].items():
         data = contents(root, name)
-        if installed:
-            path = root/name
-            mode = 0o755 if name == p['entry'] or name in p.get('native_executables',[]) else 0o644
-            require(stat.S_IMODE(path.stat().st_mode) == mode, f'incorrect permissions: {path}')
         if name == p['entry']:
-            header, separator, body = data.partition(b'\n')
-            expected = '#!'+p['interpreter'] if installed else '#!/usr/bin/env python3'
-            require(header == expected.encode() and separator, f'unexpected shebang: {root/name}')
-            data = b'#!/usr/bin/env python3\n'+body
-        require(hashlib.sha256(data).hexdigest()==sha, f'checksum mismatch: {root/name}')
+            check_entry(data, sha, root/name, '/usr/bin/env python3')
+        else:
+            require(hashlib.sha256(data).hexdigest()==sha, f'checksum mismatch: {root/name}')
 
 
 def interpreter(p):
@@ -203,13 +260,14 @@ print(json.dumps(checks))
         return [(exe,'incompatible',str(exc))]
 
 
-def probe(p, runtime=None):
+def probe(p, runtime=None, *, verified_imports=None, cache=None, capture=False):
     exe = interpreter(p)
     require(exe and os.access(exe,os.X_OK), f'missing interpreter: {exe}')
     # App-local imports and native helper checks always run for the actual
     # staged/published tree. Generic requirements can use the current run's
     # matching interpreter/import result.
-    if not p['verify_imports'] and not p.get('native_executables') and has_import_report(p, exe):
+    if (not p['verify_imports'] and not p.get('native_executables')
+            and (has_import_report(p, exe) if verified_imports is None else verified_imports)):
         return
     # Test with the caller's inherited environment, including its library paths.
     # cwd=/ prevents project-local modules from satisfying external dependencies.
@@ -231,10 +289,61 @@ if root:
             raise SystemExit('unexpected location: '+str(m.__file__))
 """
     args = [p['environment'],exe,p['dependencies'],str(runtime/p['import_root']) if runtime else '',p['verify_imports']]
-    cache = os.environ.get('SCI_APP_PROBE_CACHE')
+    cache = cache or os.environ.get('SCI_APP_PROBE_CACHE')
     env = probe_env(cache) if cache else None
-    subprocess.run([exe,'-IB','-c',code,json.dumps(args)],cwd='/',env=env,check=True,timeout=45)
+    result = subprocess.run([exe,'-IB','-c',code,json.dumps(args)],cwd='/',env=env,
+                            capture_output=capture,text=capture,timeout=45)
+    if result.returncode:
+        raise ValueError((result.stderr or result.stdout or '').strip() or
+                         f'{exe} runtime probe exited {result.returncode}')
+    if capture and result.stderr:
+        print(result.stderr.rstrip(), file=sys.stderr)
     if runtime:native_probe(p,runtime)
+
+
+def verify(p, runtime, entry=None, *, verified=None, verified_imports=None, cache=None, capture=False):
+    validate(p,runtime,installed=True,verified=verified)
+    probe(p,runtime,verified_imports=verified_imports,cache=cache,capture=capture)
+    entry = entry or runtime/p['entry']
+    require(entry.resolve()==runtime/p['entry'], f'unexpected command: {entry}')
+    if p['version_output'] is not None:
+        result = subprocess.check_output([entry,'--version'],cwd='/',text=True,timeout=30)
+        require(result.strip()==p['version_output'],f'unexpected version: {result!r}')
+        return result.strip()
+    return None
+
+
+def link_shared(source, dst, digest, root, owner):
+    """Reuse only an intact, manager-owned nonexecutable file inside this prefix."""
+    if not source.is_relative_to(root):
+        return False
+    try:
+        clean_path(source)
+        info = source.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner
+                or stat.S_IMODE(info.st_mode) != 0o644):
+            return False
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        with os.fdopen(os.open(source, flags), 'rb') as stream:
+            current = os.fstat(stream.fileno())
+            if not os.path.samestat(info, current) or info.st_ctime_ns != current.st_ctime_ns:
+                return False
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+                return False
+            if os.fstat(stream.fileno()).st_ctime_ns != current.st_ctime_ns:
+                return False
+            os.link(source, dst, follow_symlinks=False)
+    except (FileNotFoundError, RuntimeError, ValueError):
+        return False
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.ELOOP, errno.EMLINK, errno.ENOTDIR,
+                         errno.EOPNOTSUPP, errno.EPERM, errno.EXDEV):
+            return False
+        raise
+    if os.path.samestat(info, dst.lstat()):
+        return True
+    dst.unlink()
+    return False
 
 
 def run():
@@ -244,6 +353,7 @@ def run():
     parser.add_argument('source',type=Path)
     parser.add_argument('runtime',type=Path,nargs='?')
     parser.add_argument('extra',type=Path,nargs='?')
+    parser.add_argument('--shared-files',type=Path)
     a=parser.parse_args()
     p=read_profile(a.profile)
     src=a.source/relative(p['source'])
@@ -273,13 +383,20 @@ def run():
             probe(p)
             return
         runtime.mkdir(mode=0o755)
-        for name in p['files']:
-            data=contents(src,name)
-            require(hashlib.sha256(data).hexdigest()==p['files'][name],f'source changed: {name}')
+        shared = json.loads(a.shared_files.read_bytes(), object_pairs_hook=unique) if a.shared_files else {}
+        target_lib = runtime.parent.parent
+        owner = target_lib.stat().st_uid
+        for name, digest in p['files'].items():
             dst=runtime/name
             dst.parent.mkdir(parents=True,exist_ok=True)
+            executable = name == p['entry'] or name in p.get('native_executables',[])
+            if (not executable and name in shared
+                    and link_shared(Path(shared[name]), dst, digest, target_lib, owner)):
+                continue
+            data=contents(src,name)
+            require(hashlib.sha256(data).hexdigest()==digest,f'source changed: {name}')
             dst.write_bytes(data)
-            dst.chmod(0o755 if name==p['entry'] or name in p.get('native_executables',[]) else 0o644)
+            dst.chmod(0o755 if executable else 0o644)
         rule={'path':p['entry'],'env':p['environment'],'from':'#!/usr/bin/env python3',
               'to':'#!'+p['interpreter'],'sha256':p['files'][p['entry']]}
         local={Path(n).stem for n in p['files'] if n.endswith('.py')}
@@ -287,14 +404,8 @@ def run():
         rule['local_modules']=','.join(sorted(n for n in local if n.isidentifier()))
         a.extra.write_text(json.dumps(dict(version=1,profile=p['name'],target=str(runtime),files=[rule])))
     else:
-        validate(p,runtime,installed=True)
-        probe(p,runtime)
-        entry=a.extra or runtime/p['entry']
-        require(entry.resolve()==runtime/p['entry'], f'unexpected command: {entry}')
-        if p['version_output'] is not None:
-            result=subprocess.check_output([entry,'--version'],cwd='/',text=True,timeout=30)
-            require(result.strip()==p['version_output'],f'unexpected version: {result!r}')
-            print(result.strip())
+        if version := verify(p,runtime,a.extra):
+            print(version)
 
 
 if __name__=='__main__':

@@ -46,6 +46,28 @@ class ImageTests(unittest.TestCase):
             self.assertFalse(Path(info['files']['roi']).is_absolute())
         np.testing.assert_array_equal(self.frame,original)
 
+    def test_saved_trial_png_has_exposure_and_dimensions_of_its_pixels(self):
+        from PIL import Image
+        app = awb.AWBApp.__new__(awb.AWBApp)
+        app.cv2, app.roi, app.log_lines = cv2, self.roi, []
+        app.camera_identity = {'model': 'imx708'}
+        app.attribution = 'Aino', 'Team'
+        actual = dict(ExposureTime=35000, AnalogueGain=2., SensorTimestamp=123456789,
+                      frame_received_at='2026-12-10T12:15:00+02:00')
+        row = dict(trial=1)
+        with tempfile.TemporaryDirectory() as td:
+            app.session_stem = Path(td) / 'awb-trial'
+            app.save_trial_snapshot(row, self.frame, self.sample, phase='verification',
+                                    requested=(1, 2), actual=actual)
+            for key, size in (('roi_image', (80, 50)), ('roi_reference_image', (160, 114))):
+                with Image.open(Path(td) / row[key]) as image:
+                    self.assertEqual(image.info['Author'], 'Aino')
+                    exif = image.getexif()
+                    self.assertEqual(exif[272], 'imx708')
+                    values = exif.get_ifd(34665)
+                    self.assertEqual((values[40962], values[40963]), size)
+                    self.assertAlmostEqual(float(values[33434]), .035)
+
     def test_wrong_manual_gains_rejected_without_files(self):
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaisesRegex(ValueError,'ColourGains'):

@@ -2,26 +2,39 @@
 from copy import deepcopy
 from datetime import datetime
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
 import tempfile
 import time
 import uuid
+from tlcam import __version__
 from tlcam.config import preflight_output
+from camera_shared.dataset_metadata import portable_config_sources, portable_roi
+from camera_shared.image_metadata import capture_metadata, resolve_attribution
 from capture_common.files import atomic_bytes, json_bytes
 from capture_common.logfile import DataLog
 from tlcam.final_settings import FinalChanges,active_settings
 
-IMAGE_COLUMNS = ['ts_iso','timestamp','time','cycle','timing_id','number','filename','scheduled_s','frame_received_s','interval_s','latency_s','settings_id','status','capture_start_s','lateness_s','relative_lateness','timing_classification','lag_trend','capture_budget_s','latest_start_s']
+IMAGE_COLUMNS = ['ts_iso','timestamp','time','cycle','timing_id','number','filename','scheduled_s','frame_received_s','interval_s','latency_s','settings_id','status','capture_start_s','lateness_s','relative_lateness','timing_classification','lag_trend','capture_budget_s','latest_start_s','frame_received_at','sha256']
 VALUE_COLUMNS = ['time','cycle','number','settings_id','parameter','value','source']
 
 
+def portable_settings(settings, camera_key=None):
+    value = deepcopy(settings)
+    value['output']['base_dir'] = '.'
+    value['roi'] = portable_roi(value['roi'])
+    camera_key = camera_key or value['camera']['selector'].get('key')
+    value['camera']['selector'] = {'key': camera_key} if camera_key else {}
+    return value
 
 
 class SessionStorage:
     def __init__(self,resolved,identity,info):
-        self.o=deepcopy(resolved.settings['output'])
+        self.o = deepcopy(resolved.settings['output'])
+        self.o['artist'], self.o['copyright'] = resolve_attribution(
+            self.o['artist'], self.o['copyright'], legacy_copyright=self.o['legacy_copyright'])
         self.settings_id=1
         self.final_changes=FinalChanges()
         self.final_path=None
@@ -65,11 +78,22 @@ class SessionStorage:
             preflight_output(check,force=self.force)
             self.stem='tlcam-'+self.session_id+suffix
             self.meta_path=self.directory/(self.stem+'.json')
-            self.document=deepcopy(resolved.document())
+            self.document = resolved.document()
+            self.document['settings']['output'] = self.o
+            self.document['settings'] = portable_settings(self.document['settings'], identity.get('key'))
+            self.camera_identity = {k: identity[k] for k in ('key', 'name') if k in identity}
+            provenance = portable_config_sources(resolved.provenance or resolved.sources, root=self.directory)
+            roi_resource = resolved.roi_status
+            if roi_resource:
+                roi_resource = {'status': roi_resource['status'],
+                                'source': portable_config_sources([roi_resource['source']], root=self.directory)
+                                if roi_resource.get('source') else []}
             self.document['history']={'settings':[{'settings_id':1,'time':None,'settings':deepcopy(resolved.settings['camera']['settings'])}]}
             self.document['session']={'id':self.session_id,'state':'prepared','created_at':datetime.now().astimezone().isoformat(),
-                'camera_identity':identity,'hardware':info,'config_sources':resolved.sources,'config_provenance':resolved.provenance,'roi_resource':resolved.roi_status,'force_used':self.force,
-                'output_directory':str(self.directory),'source':'usb','files':{},'first_image':None}
+                'camera_identity':self.camera_identity,
+                'hardware':{key: info[key] for key in ('source', 'stream', 'mode', 'requested_mode', 'fps_source', 'fps_measured', 'controls', 'control_diagnostics') if key in info},
+                'config_sources':provenance,'config_provenance':provenance,'roi_resource':roi_resource,'force_used':self.force,
+                'output_directory':'.','path_style':'dataset-relative','source':'usb','files':{},'first_image':None}
             self._json(replace=False)
             self.images=self._log('images',self.image_columns)
             self.values=self._log('camera-values',VALUE_COLUMNS)
@@ -88,16 +112,26 @@ class SessionStorage:
     def started(self):
         self.document['session'].update(state='running',started_at=datetime.now().astimezone().isoformat())
         self._json()
-    def save_image(self,number,pixels):
+    def save_image(self, number, pixels, frame_received_at=None, cycle=None):
         from camera_shared.camera_session import encode_image
         filename=f"{self.o['prefix']}{number:0{self.o['digits']}d}.{self.o['format']}"
         if number>=10**self.o['digits']: raise ValueError('Image number exceeds digit capacity')
         start=self.counter();self.last_save_timing={}
-        try:payload=encode_image(pixels,self.o['format'],self.o['jpeg_quality'],self.o['artist'])
-        finally:self.last_save_timing['encode_duration_s']=self.counter()-start
+        self.last_image_sha256 = None
+        try:
+            metadata = capture_metadata(
+                software=f'tlcam-usb.py {__version__}', acquired_at=frame_received_at,
+                camera={'model': self.camera_identity.get('name')},
+                session_id=self.session_id, number=number, cycle=cycle)
+            payload = encode_image(pixels, self.o['format'], self.o['jpeg_quality'], self.o['artist'],
+                                   metadata=metadata, copyright=self.o['copyright'])
+            digest = hashlib.sha256(payload).hexdigest()
+        finally:
+            self.last_save_timing['encode_duration_s'] = self.counter()-start
         start=self.counter()
         try:atomic_bytes(self.directory/filename,payload,replace=self.force)
         finally:self.last_save_timing['write_duration_s']=self.counter()-start
+        self.last_image_sha256 = digest
         return filename
     def record_image(self,row):
         if 'timing' in row:
@@ -155,15 +189,21 @@ class SessionStorage:
         self.image_columns=columns
         self.document['history']['detection']=[dict(detection_settings_id=1,time=at,algorithm='opencv-difference/1',settings=deepcopy(settings))]
         self._json()
-    def detection_pair(self,observation,rule_id,settings_id):
+    def detection_pair(self, observation, rule_id, settings_id, wall_origin=None):
         from camera_shared.camera_session import encode_image
         self.pair_count+=1
         folder=self.directory/(self.stem+'-motion');folder.mkdir(exist_ok=True)
         names=[]
         for label in ('before','after'):
             name=f'{self.pair_count:06d}-{label}.png'
-            atomic_bytes(folder/name,encode_image(observation[label],'png',90,''))
-            names.append(str(Path(folder.name)/name))
+            acquired = (datetime.fromtimestamp(wall_origin + observation[f'{label}_s']).astimezone()
+                        if wall_origin is not None else None)
+            metadata = capture_metadata(
+                software=f'tlcam-usb.py {__version__}', acquired_at=acquired,
+                camera={'model': self.camera_identity.get('name')}, session_id=self.session_id)
+            atomic_bytes(folder/name, encode_image(observation[label], 'png', 90, self.o['artist'],
+                                                    metadata=metadata, copyright=self.o['copyright']))
+            names.append((Path(folder.name)/name).as_posix())
         log=self._log('motion',['pair','rule_id','settings_id','detection_settings_id','before_s','after_s','score','before_file','after_file'])
         log.write([self.pair_count,rule_id,settings_id,1,observation['before_s'],observation['after_s'],observation['score'],*names])
     def finish(self,machine,reason,elapsed):
@@ -178,7 +218,7 @@ class SessionStorage:
         changed=self.final_changes.remaining(machine,final)
         if not changed:return
         self.final_path=self.directory/(self.stem+'-final.json')
-        document=dict(schema_version='1.0',program='tlcam-usb.py',settings=final,
+        document=dict(schema_version='1.0',program='tlcam-usb.py',settings=portable_settings(final, self.camera_identity.get('key')),
             session=dict(kind='final_settings',source_session_id=self.session_id,
                 source_metadata=self.meta_path.name,program_row=machine.program_row,
                 changed_fields=changed,created_at=datetime.now().astimezone().isoformat()))

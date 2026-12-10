@@ -145,6 +145,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+_HERE = Path(__file__).resolve().parent
+_SHARED_ROOT = (_HERE if (_HERE / 'camera_shared' / '__init__.py').is_file()
+                else _HERE.parents[1] / 'capture' / 'usb')
+if str(_SHARED_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SHARED_ROOT))
+from camera_shared.camera_session import encode_image
+from camera_shared.image_metadata import capture_metadata, resolve_attribution
+from capture_common.files import atomic_bytes
+
 # Suppress a harmless GTK/ATK accessibility bridge warning that can appear
 # when OpenCV HighGUI creates the preview window on some Linux desktops.
 os.environ.setdefault("NO_AT_BRIDGE", "1")
@@ -154,7 +163,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-VERSION = "0.13"
+VERSION = "0.13.1"
 PROGRAM_NAME = "autoexp-usb.py"
 DEFAULT_PREFIX = "autoexp-usb"
 PREVIEW_WINDOW_NAME = "Auto exposure - ROI preview"
@@ -294,6 +303,7 @@ class Measurement:
     measure_time_s: float
     control_time_s: float
     frame: np.ndarray | None = None
+    frame_received_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -519,6 +529,10 @@ def parse_args() -> argparse.Namespace:
         version=f"%(prog)s {VERSION}",
     )
 
+    parser.add_argument('--artist', help='image author (otherwise read local artist.txt)')
+    parser.add_argument('--copyright', help='optional independent copyright notice')
+    parser.add_argument('--legacy-copyright', action='store_true',
+                        help='use Artist as Copyright when no independent notice is supplied')
     return parser.parse_args()
 
 
@@ -1733,6 +1747,25 @@ def write_log(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def save_result_images(image_path, roi_path, frame, roi, args, measurement):
+    """Export the final verified pixels with only supported USB camera metadata."""
+    node = Path(args.device).resolve().name
+    model = None
+    if re.fullmatch(r'video\d+', node):
+        try:
+            model = (Path('/sys/class/video4linux') / node / 'name').read_text(encoding='utf-8').strip()
+        except (OSError, UnicodeError):
+            pass
+    photo = capture_metadata(software=f'{PROGRAM_NAME} {VERSION}',
+                             acquired_at=measurement.frame_received_at, camera={'model': model},
+                             session_id=image_path.parent.name, number=measurement.evaluation)
+    artist, copyright = resolve_attribution(args.artist, args.copyright,
+                                            legacy_copyright=args.legacy_copyright)
+    for path, pixels in ((image_path, frame), (roi_path, roi)):
+        payload = encode_image(pixels, 'png', 90, artist, metadata=photo, copyright=copyright)
+        atomic_bytes(path, payload)
+
+
 def main() -> int:
     args = parse_args()
     cap: cv2.VideoCapture | None = None
@@ -2133,6 +2166,7 @@ def main() -> int:
 
             measure_start = time.perf_counter()
             frame = read_frame(cap)
+            received_at = datetime.now().astimezone().isoformat(timespec='microseconds')
             roi = extract_roi(frame, bounds)
             (
                 r,
@@ -2187,6 +2221,7 @@ def main() -> int:
                 measure_time_s=measure_time,
                 control_time_s=control_time,
                 frame=frame.copy(),
+                frame_received_at=received_at,
             )
             measurements.append(measurement)
             if reuse:
@@ -2768,8 +2803,7 @@ def main() -> int:
         final_frame = verification.frame
         assert final_frame is not None
         final_roi = extract_roi(final_frame, bounds)
-        cv2.imwrite(str(image_path), final_frame)
-        cv2.imwrite(str(roi_path), final_roi)
+        save_result_images(image_path, roi_path, final_frame, final_roi, args, verification)
 
         if not args.no_figures:
             save_iteration_figure(iter_fig_path, measurements, selected, args.show)

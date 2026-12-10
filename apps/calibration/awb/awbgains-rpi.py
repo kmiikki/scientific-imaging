@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Raspberry Pi Picamera2 AWB gain calibration v0.4.2.
+"""Raspberry Pi Picamera2 AWB gain calibration v0.4.3.
 
 Original AWB optimization/repeated trials: Kim Miikki's awbgains.py (2023).
 ROI behaviour follows roi-sharpness-picamera2-v1.4.py (2026).
@@ -22,8 +22,11 @@ from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
 _HELPERS = _HERE / "rpi_awb" if (_HERE / "rpi_awb/awb_optimizer.py").is_file() else _HERE
-if str(_HELPERS) not in sys.path:
-    sys.path.insert(0, str(_HELPERS))
+_CAPTURE_HELPERS = (_HERE if (_HERE / "camera_shared").is_dir()
+                    else _HERE.parent.parent / "capture" / "usb")
+for directory in (_HELPERS, _CAPTURE_HELPERS):
+    if str(directory) not in sys.path:
+        sys.path.insert(0, str(directory))
 
 import numpy as np
 from awb_optimizer import minimize_measured
@@ -33,8 +36,9 @@ from awb_analysis import mean_ci, grayness_metrics, statistical_report, make_plo
 from awb_preview import neutral_reference_view
 from awb_measurement import make_configuration, config_record, collect_samples
 from awb_images import save_trial_images
+from camera_shared.image_metadata import capture_metadata, resolve_attribution
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 WINDOW = "AWB gains | Picamera2"
 
 
@@ -132,6 +136,8 @@ class AWBApp:
 
         self.cv2 = cv2
         self.args = args
+        self.attribution = resolve_attribution(
+            args.artist, args.copyright, legacy_copyright=args.legacy_copyright)
         path = find_roi_json(args.roi_file)
         self.manual_default = parse_roi(args.roi) if args.roi else Roi(.25, .25, .5, .5)
         self.manual = self.manual_default
@@ -164,6 +170,7 @@ class AWBApp:
         from camera_rpi import select_camera_index
         args.camera = select_camera_index(args.camera)
         self.camera = Picamera2(args.camera)
+        self.camera_identity = {"model": self.camera.camera_properties.get("Model")}
         config = make_configuration(self.camera, args, libcamera)
         self.camera.configure(config)
         actual = self.camera.camera_configuration()["main"]
@@ -227,7 +234,8 @@ class AWBApp:
         req = self.camera.capture_request()
         try:
             arr = np.array(req.make_array("main"), copy=True)
-            meta = req.get_metadata()
+            meta = dict(req.get_metadata())
+            meta["frame_received_at"] = datetime.now().astimezone().isoformat(timespec="microseconds")
         finally:
             req.release()
         # RGB888 naming in Picamera2 yields NumPy BGR channel order.
@@ -339,14 +347,21 @@ class AWBApp:
         self.log_lines.append(line)
         print(line, flush=True)
 
-    def save_trial_snapshot(self, row, frame, sample, *, phase, requested=None):
+    def save_trial_snapshot(self, row, frame, sample, *, phase, requested=None, actual=None):
         # Standalone helper calls used in host tests may have no active session.
         stem = getattr(self, 'session_stem', None)
         if stem is None:
             return
         try:
+            actual = actual or {}
+            metadata = capture_metadata(
+                software=f"awbgains-rpi.py {VERSION}", acquired_at=actual.get("frame_received_at"),
+                camera=getattr(self, "camera_identity", {}), actual=actual,
+                session_id=stem.name, cycle=row['trial'],
+                white_balance_mode="manual" if phase == "verification" else "auto")
             info = save_trial_images(stem, row['trial'], frame, self.roi, sample,
-                                     phase=phase, requested=requested, cv=self.cv2)
+                                     phase=phase, requested=requested, cv=self.cv2,
+                                     metadata=metadata, attribution=getattr(self, "attribution", ("", "")))
             row['image_capture'] = info
             row['roi_image'] = info['files'].get('roi')
             row['roi_reference_image'] = info['files'].get('roi-reference')
@@ -486,13 +501,13 @@ class AWBApp:
         if getattr(self.args, "verify_frames", 0):
             verify_started = time.perf_counter()
             frame, meta, _ = self.confirmed_gains((best["rgain"], best["bgain"]))
-            measured, verify_frame, _ = self.measure_frames((frame, meta), (best["rgain"], best["bgain"]),
+            measured, verify_frame, verified_metadata = self.measure_frames((frame, meta), (best["rgain"], best["bgain"]),
                                                   count=self.args.verify_frames, grayness=getattr(self.args,"grayness",False))
             row.update(verify_distance=measured["distance"], verify_distance_std=measured["distance_std"],
                        verify_samples=measured["sample_count"], verification_samples=measured["rows"],
                        verify_seconds=time.perf_counter()-verify_started)
             self.save_trial_snapshot(row, verify_frame, measured['rows'][-1], phase='verification',
-                                     requested=(best['rgain'],best['bgain']))
+                                     requested=(best['rgain'],best['bgain']), actual=verified_metadata)
         for line in trial_lines(row):
             self.report(line)
         if result.max_recheck_change > getattr(self.args, "distance_ftol", self.args.tolerance):
@@ -521,7 +536,7 @@ class AWBApp:
                    distance=d, evaluations=1, seconds=time.perf_counter()-started,
                    saturation_fraction=sat, exposure_us=meta.get("ExposureTime"),
                    analogue_gain=meta.get("AnalogueGain"))
-        self.save_trial_snapshot(row, frame, measured['rows'][-1], phase='auto_measurement')
+        self.save_trial_snapshot(row, frame, measured['rows'][-1], phase='auto_measurement', actual=meta)
         for line in trial_lines(row):
             self.report(line)
         self.report()
@@ -758,6 +773,10 @@ def main():
     p.add_argument("--gain-tolerance", type=float, default=1e-4, help="Legacy additional limit; cannot relax exact float32 control matching")
     p.add_argument("--control-timeout-s", type=float, default=5.0,
                    help="Gain confirmation timeout; must exceed --settle-s")
+    p.add_argument("--artist", help="Optional image author, or empty to disable artist.txt.")
+    p.add_argument("--copyright", help="Optional image copyright notice.")
+    p.add_argument("--legacy-copyright", action="store_true",
+                   help="Use Artist as Copyright when no independent notice is configured.")
     p.add_argument("--version", action="version", version=VERSION)
     p.add_argument("--max-saturation", type=float, default=.01, help="Maximum proportion pixels with any channel >=250")
     p.add_argument("--output", type=Path, default=Path("."))

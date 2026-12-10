@@ -288,7 +288,8 @@ def capture_loop(settings,camera,storage,clock,stop,*,terminal=None,preview=None
         if machine.pauses:
             storage.event(clock.now(),'motion_pair_suppressed','Automatic saving paused',machine.cycle)
             return
-        storage.detection_pair(obs,rid,storage.settings_id)
+        receipt = clock.sample()
+        storage.detection_pair(obs, rid, storage.settings_id, receipt.timestamp - receipt.elapsed_s)
     try:
         while not machine.stopped:
             a=None;loop_wake=clock.now()
@@ -407,7 +408,12 @@ def capture_loop(settings,camera,storage,clock,stop,*,terminal=None,preview=None
                         row['frame_received_s']=f'{received_s:.9f}'
                         row['timing']['prepare_duration_s']=clock.now()-prepare_start
                         stage='save'
-                        row['filename']=storage.save_image(a.number,pixels)
+                        receipt = clock.sample()
+                        frame_epoch = receipt.timestamp + received_s - receipt.elapsed_s
+                        row['frame_received_at'] = datetime.fromtimestamp(frame_epoch).astimezone().isoformat(
+                            timespec='microseconds')
+                        row['filename'] = storage.save_image(a.number, pixels, row['frame_received_at'], a.cycle)
+                        row['sha256'] = storage.last_image_sha256
                     except (ValueError,OSError,cv2.error) as exc:
                         if stage=='save' and isinstance(exc,(ValueError,cv2.error)):stage='encode'
                         # Retire one slot; do not invoke camera reconnect for a disk/encode error.

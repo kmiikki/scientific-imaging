@@ -44,7 +44,7 @@ and relative outputs remain WD-based. See the
 | WB | --auto-wb, --no-auto-wb, --rgain VALUE --bgain VALUE |
 | AF | --af-mode auto/manual, --af-lock, --focus-distance VALUE, --lens-position VALUE |
 | ROI | --roi FILE or --fov, otherwise automatic lookup |
-| Image | --format jpg/png, --quality 1..100, --artist TEXT, -r/--rotate 0/90/180/270, --grayscale, --inverse |
+| Image | --format jpg/png, --quality 1..100, --artist TEXT, --copyright TEXT, --legacy-copyright, -r/--rotate 0/90/180/270, --grayscale, --inverse |
 | Session | -o/--output-dir DIR, -d/--datetime-dir, -N/--name NAME, --prefix TEXT, --digits 1..6, --start NUMBER, -f/--force |
 | Metadata | --csv/--no-csv (per-image JSON default), --absolute-paths |
 | Preview | --preview, --preview-width 64..3840, --preview-fps 1..30, --preview-view follow/roi/fov, --fullscreen, --text |
@@ -147,7 +147,7 @@ defaults, cameras, capture. Inheritance goes farthest parent→WD; --config sele
 one baseline. Camera values override defaults; CLI overrides baseline; later menu
 changes are recorded as overrides. Source configs are never written. No competing
 AF schema: select by CLI/A and retain options/distance/readback. Model config key,
-individual Id and index are distinct metadata.
+individual Id and index are distinct camera selectors.
 
 ## Storage and metadata
 
@@ -166,8 +166,18 @@ Logs/snapshots use rpicam.
   nominal distance and diagnostics. options.requested_iso retains ISO separately;
   details.exposure retains analogue request/readback; DigitalGain stays observation;
   details.af records method and that frame's LensPosition.
-- Sensor mode/stream, ROI/transforms/Artist, config sources, individual Id, session
-  ID, image number and SHA256 are preserved.
+- The snapshot preserves sensor mode, stream, ROI, transforms, attribution,
+  version, session ID, image number and SHA-256. Source identities use hashes,
+  with relative paths when a configuration file is inside the dataset. Camera
+  device paths and installation paths belong to local diagnostics.
+- JPEG and PNG embed camera metadata from the saved request. ASCII Artist and
+  Copyright have standard EXIF tags. XMP carries Unicode names and the measured
+  gains and sensor timestamp. `--artist` and `--copyright` override configuration.
+  With neither Artist setting, the first line of a working-directory
+  `artist.txt` is used when present. `--legacy-copyright` opts into reusing
+  Artist for Copyright. An empty explicit value omits the corresponding entry.
+- `--absolute-paths` controls local display and logging. Snapshot file
+  references are relative to the directory containing the snapshot.
 - frame_received_at follows accepted-main copying; SensorTimestamp is camera time.
   save_started_at/encoded_at separate writing/encoding. Completion is logged after
   success, never predicted in JSON.

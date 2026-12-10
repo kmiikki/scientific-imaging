@@ -1,6 +1,6 @@
 # Raspberry Pi timelapse architecture
 
-This document covers the CSI timelapse in Scientific Imaging 1.2.1. The accepted
+This document covers the CSI timelapse through Scientific Imaging 1.2.2. The accepted
 image format, capture controls and motion schedule predate this change. See the
 [operator guide](../../apps/capture/rpi/rpi_timelapse/README.md) and the
 [Phase 2 measurements](../testing/PHASE_2_ACCEPTANCE.md).
@@ -58,6 +58,9 @@ GPU backend consumes less board power. [Camera RPi](../../apps/capture/rpi/camer
   operate on a separate copy of the visual settings. A recoverable preview
   exception closes the window and allows scheduled capture to continue.
   Native GUI and camera libraries still share the measurement process.
+  The display FPS limit can change with `[` and `]` in any open preview state.
+  It gates lores buffer collection and GUI refresh without setting libcamera
+  controls or changing the measurement scheduler.
 * Capture ROI uses the configured main-image coordinates. Display maps that
   rectangle to lores before drawing or cropping. The optional detector uses
   the raw measurement ROI before display rotation, grayscale or inversion.
@@ -141,6 +144,11 @@ and document the condition. After an unexpected restart preserve
 observations before attempting another measurement. Determine whether the
 journal actually spans the incident. Compare this evidence with the capture
 logs before attributing a cause.
+
+The [resource verification guide](../testing/RESOURCE_MONITORING.md) documents
+the passive logger, physical lifecycle runner and independent dataset verifier.
+The [metadata specification](CAMERA_IMAGE_METADATA.md) documents the embedded
+fields and dataset-relative reference base.
 
 A run passes when all images and reported counts reconcile, all drops or
 failures are explained against the agreed acquisition requirements, the

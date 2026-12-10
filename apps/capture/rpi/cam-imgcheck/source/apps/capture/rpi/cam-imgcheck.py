@@ -70,6 +70,10 @@ def arguments(argv=None):
     p.add_argument('--no-datetime',action='store_true',help='omit datetime from filename; requires --number')
     p.add_argument('--format',choices=('png','jpg'),default='png',help='image codec: lossless png or lossy jpg')
     p.add_argument('--quality',type=int,default=95,help='JPEG quality 1..100 (PNG ignores it)')
+    p.add_argument('--artist', help='optional image author, or empty to disable artist.txt')
+    p.add_argument('--copyright', help='optional image copyright notice')
+    p.add_argument('--legacy-copyright', action=argparse.BooleanOptionalAction, default=None,
+                   help='use Artist as Copyright when no independent notice is configured')
     p.add_argument('--save-reference',action='store_true',help='save the approved full main display source as a separate evidence PNG')
     g=p.add_mutually_exclusive_group()
     g.add_argument('--start-mode',choices=('live','review'),default='live',help='initial GUI operating mode')
@@ -154,6 +158,7 @@ def run(args, *, cameras=None, factory=None, gui=None):
     from imgcheck.regions import Regions, scaler_crop
     from imgcheck.review import Session, set_isp
     from imgcheck.gui import run_gui
+    from camera_shared.image_metadata import resolve_attribution
     if cameras is None:
         cameras=rc.camera_rpi.discover_cameras(index=args.camera, device=args.camera_id)
     if args.list_cameras:
@@ -207,13 +212,20 @@ def run(args, *, cameras=None, factory=None, gui=None):
             cap.set_white_balance(False,*gains,verify=False)
             cap.read(record_preview=False)
         regions=Regions(size,manual=args.roi_px,relative=args.roi_relative,file=args.roi_file,
-                        source=args.roi_source,camera_id=camera.get('id'),camera_crop=scaler_crop(cap.metadata))
+                        source=args.roi_source,camera_id=camera.get('id'),camera_model=camera.get('model'),
+                        camera_crop=scaler_crop(cap.metadata))
         print('JSON ROI:',regions.json.path if regions.json else 'not found (C/P/GP)')
         print('Camera:',camera,'sensor mode:',mode,'ROI:',regions.active.source,regions.active.xywh)
         regions.capture_area(args.capture)
         if args.view=='roi' and regions.active.source=='fov':
             raise ValueError('ROI view requires an active ROI')
-        session=Session(cap,regions,args)
+        configured = tree.get('capture', {})
+        attribution = resolve_attribution(
+            configured.get('artist') if args.artist is None else args.artist,
+            configured.get('copyright') if args.copyright is None else args.copyright,
+            legacy_copyright=(configured.get('legacy_copyright', False)
+                              if args.legacy_copyright is None else args.legacy_copyright))
+        session = Session(cap, regions, args, attribution=attribution)
         session.isp.update(isp_values)
         session.config_paths = [str(path) for path in sources]
         session.apply_af_region()

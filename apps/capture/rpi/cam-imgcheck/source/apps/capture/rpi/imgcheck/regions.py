@@ -53,7 +53,7 @@ def scaler_crop(metadata):
 
 class Regions:
     def __init__(self, size, *, manual=None, relative=False, start=None, file=None,
-                 source=None, camera_id=None, camera_crop=None):
+                 source=None, camera_id=None, camera_model=None, camera_crop=None):
         self.size = tuple(size)
         self.fov = Region('fov', (0, 0, *size), self.size)
         self.manual = manual_region(self.size, manual) if manual is not None else None
@@ -62,7 +62,7 @@ class Regions:
         path = roi_common.find_roi_file(file, start=start)
         if path:
             try:
-                self.json = self._load(path.resolve(), relative, camera_id, camera_crop)
+                self.json = self._load(path.resolve(), relative, camera_id, camera_model, camera_crop)
             except (ValueError, OSError, KeyError, TypeError) as exc:
                 raise ValueError(f'{path}: {exc}') from exc
         self.active = self.manual or self.json or self.fov
@@ -70,7 +70,7 @@ class Regions:
             self.select(source)
         self.initial = self.active
 
-    def _load(self, path, relative, camera_id, camera_crop):
+    def _load(self, path, relative, camera_id, camera_model, camera_crop):
         raw = path.read_bytes()
         data = json.loads(raw.decode('utf-8'))
         roi_common.validate_roi(data)
@@ -96,7 +96,12 @@ class Regions:
             if meta['image'] != data['image']:
                 raise ValueError('ROI editor sidecar reference image differs')
             capture = meta.get('capture') or {}
-            source_id = (capture.get('camera') or {}).get('id')
+            identity = capture.get('camera') or {}
+            source_id = identity.get('id')
+            source_model = identity.get('model')
+            if camera_model and source_model is not None and (
+                    not isinstance(source_model, str) or source_model.casefold() != camera_model.casefold()):
+                raise ValueError('ROI editor sidecar camera model differs')
             if source_id and source_id != camera_id:
                 raise ValueError('ROI editor sidecar belongs to another camera')
             ref_crop = scaler_crop(capture.get('frame_metadata', {}))

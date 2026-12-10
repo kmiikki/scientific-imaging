@@ -26,7 +26,7 @@ DEFAULTS = {
                   "mean": {"threshold": 10.0, "direction": "either"},
                   "motion_capture": {"interval_s": None, "hold_s": 0.0, "return": None}},
     "output": {"base_dir": ".", "datetime_dir": True, "name": "", "prefix": "",
-               "digits": 4, "first_number": 1, "format": "jpg", "jpeg_quality": 90, "artist": ""},
+               "digits": 4, "first_number": 1, "format": "jpg", "jpeg_quality": 90, "artist": "", "copyright": None, "legacy_copyright": False},
     "preview": {"enabled": True, "max_fps": 2.0, "width": None, "view": "follow"}, "schedule": None,
     "terminal": {"pretty": False},
     "integration": {"enabled": False, "backend": "none"},
@@ -129,8 +129,9 @@ def import_camera(paths, key=None):
     capture = tree.get("capture", {})
     if "enabled" in capture.get("preview", {}):
         preview["enabled"] = capture["preview"]["enabled"]
-    if "artist" in capture:
-        output["artist"] = capture["artist"]
+    for field in ("artist", "copyright", "legacy_copyright"):
+        if field in capture:
+            output[field] = capture[field]
     if "output_dir" in tree["general"]:
         output["base_dir"] = tree["general"]["output_dir"]
     result.update(preview=preview, output=output)
@@ -195,6 +196,9 @@ def resolve(*, cwd=None, tlconfig=None, camera_file=None, schedule_file=None, ov
     if supplied.get("schedule") is not None:
         defaults["capture"]["interval_s"] = None
     s = merge(defaults, supplied)
+    from camera_shared.image_metadata import resolve_attribution
+    configured_output = supplied.get("output", {})
+    s["output"]["artist"], _ = resolve_attribution(configured_output.get("artist"), "", directory=cwd)
     sources.extend(resource_sources)
     roi_status = {"status":"DISABLED","source":None,"reason":None} if "roi" in supplied and s["roi"] is None else None
     resolution = s["camera"]["settings"].get("resolution")
@@ -293,6 +297,9 @@ def validate(s):
         camera.validate_filename_part(o[key], key)
     if not isinstance(o["artist"], str):
         raise ConfigError("artist must be a string")
+    if o["copyright"] is not None and not isinstance(o["copyright"], str):
+        raise ConfigError("copyright must be a string when configured")
+    boolean(o["legacy_copyright"], "legacy_copyright")
     boolean(s["preview"]["enabled"], "preview.enabled")
     boolean(s["terminal"]["pretty"], "terminal.pretty")
     number(s["preview"]["max_fps"], "preview.max_fps", positive=True)

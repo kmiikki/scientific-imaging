@@ -180,6 +180,41 @@ class InstallerTests(unittest.TestCase):
         profile['native_executables']=['../escape'];manifest.write_text(json.dumps(profile))
         with self.assertRaises(ValueError):m.payload.read_profile(manifest)
 
+    def test_digest_reuse_checks_changes_with_preserved_mtime(self):
+        work = self.root/'work'
+        work.mkdir()
+        profile, _ = self.build(None, work)
+        installed = work/'payload'
+        entry = installed/'entry.py'
+        entry.write_bytes(entry.read_bytes().replace(b'#!/usr/bin/env python3',b'#!/usr/bin/python3',1))
+        entry.chmod(0o755)
+        shared = installed/'common.txt'
+        shared.write_text('before')
+        profile['files'][shared.name] = hashlib.sha256(shared.read_bytes()).hexdigest()
+        before = shared.stat()
+        verified = {}
+        m.payload.validate(profile,installed,installed=True,verified=verified)
+        shared.write_text('edited')
+        os.utime(shared,ns=(before.st_atime_ns,before.st_mtime_ns))
+        with self.assertRaisesRegex(ValueError,'checksum mismatch'):
+            m.payload.validate(profile,installed,installed=True,verified=verified)
+
+    def test_shared_file_reference_requires_matching_ordinary_file(self):
+        source = self.root/'resource.txt'
+        source.write_bytes(b'configuration')
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        destination = self.root/'staged.txt'
+        alias = self.root/'alias.txt'
+        alias.symlink_to(source)
+        self.assertFalse(m.payload.link_shared(alias,destination,digest,self.root,os.geteuid()))
+        self.assertFalse(m.payload.link_shared(source,destination,'0'*64,self.root,os.geteuid()))
+        source.chmod(0o755)
+        self.assertFalse(m.payload.link_shared(source,destination,digest,self.root,os.geteuid()))
+        self.assertFalse(destination.exists())
+        source.chmod(0o644)
+        self.assertTrue(m.payload.link_shared(source,destination,digest,self.root,os.geteuid()))
+        self.assertTrue(os.path.samefile(source,destination))
+
     def test_plan_and_overlap(self):
         self.a.plan=True
         with patch.object(m,'native_build',return_value=(self.source,'2')), patch.object(m,'native_capacity'):
@@ -221,7 +256,7 @@ class InstallerTests(unittest.TestCase):
                 report = io.StringIO()
                 with patch.object(sys,'argv',args), contextlib.redirect_stdout(report):
                     self.assertEqual(m.main(),0)
-                self.assertIn(expect+' ',report.getvalue())
+                self.assertIn(expect + (': 1' if expect == 'KEEP' else ' '),report.getvalue())
                 self.assertNotIn('other',report.getvalue())
                 self.assertTrue((self.target/'bin/demo').is_symlink())
             args = ['sci_apps.py','remove','--target',str(self.target),'--all']
@@ -375,29 +410,72 @@ class InstallerTests(unittest.TestCase):
 
     def test_interactive_can_select_category_and_described_application(self):
         entries=m.catalog()
-        a = argparse.Namespace(target=self.target,app=[],all=False,category=None)
-        with patch('builtins.input',return_value='3'), contextlib.redirect_stdout(io.StringIO()):
+        a = argparse.Namespace(action='install',target=self.target,app=[],all=False,category=None)
+        with patch('builtins.input',side_effect=['2','2']), contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(m.prompt(a,entries,'rpi'))
         self.assertEqual(a.category,'calibration')
         selection = str(list(entries).index('imgprof.py')+1)
-        with (patch('builtins.input',side_effect=['6',selection]),
+        with (patch('builtins.input',side_effect=['3',selection]),
               contextlib.redirect_stdout(io.StringIO()) as screen):
             self.assertTrue(m.prompt(a,entries,'rpi'))
         self.assertEqual(a.app,['imgprof.py'])
         self.assertIn('Image profiles',screen.getvalue())
         self.assertIn('unsupported on this host',screen.getvalue())
 
+    def test_interactive_maintenance_menus_and_bulk_removal_preview(self):
+        self.python_step('install')
+        for action, expected in [('update','READY'), ('diagnose','PASS'), ('remove','READY')]:
+            with self.subTest(action=action):
+                args = ['sci_apps.py',action,'--target',str(self.target)]
+                answers = ['1'] if action == 'diagnose' else ['1','n']
+                with (patch.object(sys,'argv',args), patch.object(m,'ROOT',self.source),
+                      patch.object(m,'system',return_value='ubuntu'),
+                      patch.object(m,'catalog',return_value=self.entries),
+                      patch.object(m,'dependencies',return_value=[]),
+                      patch.object(m,'python_component',return_value=expected) as component,
+                      patch.object(sys.stdin,'isatty',return_value=True),
+                      contextlib.redirect_stdout(io.StringIO()) as screen,
+                      patch.object(screen,'isatty',return_value=True),
+                      patch('builtins.input',side_effect=answers)):
+                    self.assertEqual(m.main(),0)
+                    self.assertEqual(component.call_args.args[0].plan,action != 'diagnose')
+                self.assertIn(f'{action.capitalize()} all installed applications',screen.getvalue())
+                self.assertIn('1 installed',screen.getvalue())
+                self.assertIn('Elapsed time: ',screen.getvalue())
+                self.assertNotIn('PENDING',screen.getvalue())
+                self.assertTrue((self.target/'bin/demo').is_symlink())
+
+    def test_menu_lists_names_only_on_request_and_returns(self):
+        self.python_step('install')
+        args = argparse.Namespace(action='update',target=self.target,app=[],all=False,category=None)
+        with (patch('builtins.input',side_effect=['0']),
+              contextlib.redirect_stdout(io.StringIO()) as screen):
+            self.assertFalse(m.prompt(args,self.entries,'ubuntu'))
+        self.assertNotIn('demo',screen.getvalue())
+        with (patch('builtins.input',side_effect=['4','0']),
+              contextlib.redirect_stdout(io.StringIO()) as screen):
+            self.assertFalse(m.prompt(args,self.entries,'ubuntu'))
+        self.assertIn('demo [installed]',screen.getvalue())
+
     def test_wrapper_requires_scope_when_noninteractive(self):
-        result = subprocess.run(['bash',str(INSTALL/'01-install.sh'),'--target',str(self.target)],
-                                stdin=subprocess.DEVNULL,capture_output=True,text=True)
-        self.assertEqual(result.returncode,2)
-        self.assertIn('argumentless install requires a terminal',result.stderr)
+        for action in ('install','diagnose','update','remove'):
+            with self.subTest(action=action):
+                root_command = m.ROOT/(action+'.sh')
+                result = subprocess.run([root_command,'--target',str(self.target)],cwd='/',
+                                        stdin=subprocess.DEVNULL,capture_output=True,text=True)
+                self.assertEqual(result.returncode,2,result.stderr)
+                self.assertIn(f'argumentless {action} requires a terminal',result.stderr)
+                version = subprocess.check_output([root_command,'--version'],cwd='/',text=True)
+                self.assertIn(m.INSTALLER_VERSION, version)
         self.assertFalse(self.target.exists())
 
     def test_multiple_managed_apps_share_normal_entry_point(self):
         entries = dict(self.entries,other=dict(path='other.py',rpi=False))
         def build(name,*args,**kwargs):
             profile,source = self.build(name,*args)
+            resource = source/'payload/common.txt'
+            resource.write_text('a shared resource')
+            profile['files'][resource.name] = hashlib.sha256(resource.read_bytes()).hexdigest()
             return dict(profile,name=name),source
         args = ['sci_apps.py','install','--target',str(self.target),'--all']
         with (patch.object(m,'ROOT',self.source), patch.object(m,'system',return_value='rpi'),
@@ -407,12 +485,32 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(m.main(),0)
             self.assertEqual(m.main(),0)
         self.assertEqual(out.getvalue().count('INSTALLED '),2)
-        self.assertEqual(out.getvalue().count('KEEP '),2)
+        self.assertIn('KEEP: 2',out.getvalue())
         for name in entries:
             link=self.target/'bin'/name
             self.assertEqual(os.readlink(link),'../lib/'+name+'-1/entry.py')
             result=subprocess.check_output([link],cwd='/',text=True)
             self.assertEqual(result.strip(),'demo')
+        first = self.target/'lib/demo-1/common.txt'
+        other = self.target/'lib/other-1/common.txt'
+        self.assertTrue(os.path.samefile(first, other))
+        self.version = '2'
+        with (patch.object(m,'ROOT',self.source), patch.object(m,'system',return_value='rpi'),
+              patch.object(m,'catalog',return_value=entries), patch.object(m,'dependencies',return_value=[]),
+              patch.object(m,'build',build),
+              patch.object(sys,'argv',['sci_apps.py','update','--target',str(self.target),'--app','demo']),
+              contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(m.main(),0)
+        first = self.target/'lib/demo-2/common.txt'
+        self.assertTrue(os.path.samefile(first, other))
+        with (patch.object(m,'ROOT',self.source), patch.object(m,'system',return_value='rpi'),
+              patch.object(m,'catalog',return_value=entries), patch.object(m,'dependencies',return_value=[]),
+              patch.object(sys,'argv',['sci_apps.py','remove','--target',str(self.target),'--app','demo']),
+              contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(m.main(),0)
+        self.assertEqual(other.read_text(),'a shared resource')
+        self.assertFalse(first.exists())
+        self.assertEqual(other.stat().st_nlink,1)
 
 
 if __name__=='__main__':unittest.main()

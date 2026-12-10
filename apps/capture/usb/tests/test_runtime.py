@@ -177,7 +177,12 @@ class IntegrationTests(unittest.TestCase):
             data=json.loads(store.meta_path.read_text())
             self.assertEqual(data['session']['counters']['images'],4)
             self.assertEqual(data['session']['stop_reason'],'max_frames')
-            self.assertEqual(data['settings'],self.r.document()['settings'])
+            expected = self.r.document()['settings']
+            expected['camera']['selector'] = {}
+            expected['output']['base_dir'] = '.'
+            expected['output']['copyright'] = ''
+            self.assertEqual(data['settings'], expected)
+            self.assertNotIn(str(self.root), json.dumps(data))
             vals=list(csv.DictReader(io.StringIO(Path(store.values.full_path).read_text())))
             exposures=[v for v in vals if v['parameter']=='exposure_ms']
             self.assertEqual(len(exposures),1)
@@ -311,9 +316,16 @@ class IntegrationTests(unittest.TestCase):
         self.r.force=True
         store=self.storage()
         try:
-            store.save_image(1,np.full((12,16,3),42,np.uint8))
+            received = '2026-12-10T12:30:25.123456+02:00'
+            store.save_image(1, np.full((12,16,3),42,np.uint8), received, 2)
             with Image.open(self.root/'sample-0001.jpg') as im:
                 self.assertEqual(im.getexif()[315],'Kim')
+                exif = im.getexif().get_ifd(34665)
+                self.assertEqual(exif[36867], '2026:12:10 12:30:25')
+                self.assertEqual(exif[36881], '+02:00')
+                self.assertNotIn(33434, exif)
+            self.assertEqual(store.document['settings']['output']['base_dir'], '.')
+            self.assertEqual(store.document['session']['output_directory'], '.')
             self.assertEqual((self.root/'sample-0009.jpg').read_bytes(),b'old 9')
         finally:store.close()
     def test_nonforce_protects_late_collision(self):

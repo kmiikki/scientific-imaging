@@ -4,9 +4,13 @@ Use a local checkout or an extracted source ZIP. Git metadata is not required.
 This shell installer supports Ubuntu and Raspberry Pi OS Trixie. For Windows use the [Windows installer](WINDOWS_INSTALLATION.md). Verify the
 source package's origin before using sudo.
 
-The included `install_sci_apps.sh`, `verify_sci_apps.sh`, payload engine and
-shebang tool retain the existing rpi-images installation architecture: SHA-256
-manifests, ownership checks and permissions policy. No second checkout is needed.
+From the checkout root use `./install.sh`, `./update.sh`, `./diagnose.sh` and
+`./remove.sh`. The numbered scripts under `scripts/install/` remain compatible
+entry points to the same controller. `install_sci_apps.sh`, `verify_sci_apps.sh`,
+the payload engine and the shebang tool are lower-level implementation helpers.
+`scripts/install-rpi-python.sh` stages standalone Pi sources for testing and
+packaging. Managed installation uses SHA-256 manifests, ownership checks and a
+fixed permissions policy.
 The controller recognizes an existing Ubuntu Science environment and distinguishes
 bundled local modules from external dependencies. The optional native Pi preview provisions its build packages through APT. Python applications use the existing environments.
 
@@ -48,41 +52,55 @@ paths for the current session. Diagnostics report missing or shadowed commands.
 On Raspberry Pi OS Trixie:
 
 ```sh
-cd scientific-imaging/scripts/install
-sudo bash 01-install.sh
-bash 01-install.sh --all --plan
-sudo bash 01-install.sh --all
+cd scientific-imaging
+sudo ./install.sh
+./install.sh --all --plan
+sudo ./install.sh --all
 ```
 
-Interactive installation recommends the standard compatible commands and asks once
-after showing the plan. The menu also offers Camera and capture, Calibration
-and focus, ROI and image analysis, Video analysis and media conversion, and
-selection by description. Choose 0, press Enter at the confirmation prompt,
-or enter `n` to cancel. In automation, supply `--all`, a category, or one or
-more `--app NAME` arguments. An install with no selection requires a terminal.
+Each operation opens a menu when run from a terminal without a selection.
+The menu shows both versions, platform, prefix and application counts. Choose
+all, a category, individual commands, or the application and installation
+status list. Install, update and removal show a read-only plan before applying
+the selection. Answer `y` to apply, `r` to return, or press Enter to cancel.
+Diagnostics check the selected commands immediately. In automation, supply
+`--all`, `--category CATEGORY`, or one or more `--app NAME` arguments. An
+explicit selection does not prompt.
 
 A write operation checks the target before dependency probes and plan
 generation. Use sudo for a root-owned prefix or select a writable test prefix.
 Ordinary users can run `--plan`, list the catalog and diagnose a readable
-installation. Plans and diagnostics show their current component on stderr.
-Apply retains the application counter and prints live Meson/Ninja lines and
-elapsed-time notices for quiet native build stages.
+installation. Operations show stage progress on stderr, followed by status
+counts and elapsed wall-clock time in `HH:MM:SS.mmm`. Use `--verbose` for
+per-command progress and details. Native builds also print live Meson and
+Ninja output and elapsed-time notices during quiet stages.
 
 Each plan or apply uses a private RAM source snapshot and shares Python
 import results for the same interpreter during that operation. The installer
 still verifies manifest hashes, installed trees, ownership and permissions.
-App-local imports and native helper checks execute against the actual installed
-tree. Each on-disk release has its own files. The Cam-imgcheck bundle has its own
-manifest and install path. [Phase 1 measurements](../testing/PHASE_1_ACCEPTANCE.md)
+Read-only Python payload checks run in the controller. A verified inode can
+provide its digest for other hard links during the same operation if its file
+identity and change timestamps still match. Every entrypoint and native helper
+is checked against its own manifest. App-local imports and loader checks run
+against the actual installed tree.
+
+During deployment, generic releases can share identical non-executable files
+through hard links. Each release has its own versioned tree and ownership record.
+The installer checks a candidate's SHA-256, owner and mode before linking and
+verifies the staged tree before publication. Updating or removing a release
+changes its directory entries. Other installed releases keep their links.
+Entry points, application-native executables and the separate Cam-imgcheck
+bundle keep independent payload files. Treat managed releases as immutable and
+use the installer to apply changes. [Phase 1 measurements](../testing/PHASE_1_ACCEPTANCE.md)
 
 On Pi, the default menu choice and `--all` select the 74 standard commands. The camera category selects its standard subset. To add the native preview, use `--with-cam-preview` with `--all` or `--category camera`, choose the corresponding menu item, or install it separately with `--app cam-preview`. The installer reports unsupported commands
 separately from supported commands whose prerequisites are missing. It processes
 independent commands after a dependency, verification or native build failure.
 
 ```sh
-bash 01-install.sh --category analysis --plan
-sudo bash 01-install.sh --app roi-crop.py --app video-timing.py
-/usr/bin/python3 -IB sci_apps.py list
+./install.sh --category analysis --plan
+sudo ./install.sh --app roi-crop.py --app video-timing.py
+/usr/bin/python3 -IB scripts/install/sci_apps.py list
 ```
 
 For Ubuntu, pass the root containing `envs/science` with `--science-root`.
@@ -92,14 +110,14 @@ using root's settings under sudo.
 
 ```sh
 SCI_ROOT=/absolute/science-root
-bash 01-install.sh --all --science-root "$SCI_ROOT" --plan
-sudo bash 01-install.sh --all --science-root "$SCI_ROOT"
+./install.sh --all --science-root "$SCI_ROOT" --plan
+sudo ./install.sh --all --science-root "$SCI_ROOT"
 ```
 
 Run `--plan` as an ordinary user against the intended prefix. It verifies
 source and available prerequisites without publishing files, installing
 dependencies, building applications or touching the Python environments. The
-plan estimates logical installed Python payload bytes. Native build space,
+plan estimates logical installed Python payload bytes before hard-link sharing. Native build space,
 native payloads and filesystem overhead are reported separately or excluded
 from the estimate. Python staging uses writable RAM storage. Where `/dev/shm`
 and `/tmp` are unsuitable, set `TMPDIR` to a writable tmpfs.
@@ -107,10 +125,10 @@ and `/tmp` are unsuitable, set `TMPDIR` to a writable tmpfs.
 ## Diagnose, update and remove
 
 ```sh
-bash 02-diagnose.sh --all
-sudo bash 03-update.sh --all
-bash 04-remove.sh --all --plan
-sudo bash 04-remove.sh --all --approve-all
+./diagnose.sh --all
+sudo ./update.sh --all
+./remove.sh --all --plan
+sudo ./remove.sh --all --approve-all
 ```
 
 For these lifecycle commands, `--all` reads the managed ownership records at
@@ -124,8 +142,10 @@ desktop operation are separate tests. Diagnose a specific command with
 `--app NAME`, including `cam-preview` when investigating a previous failed
 installation without a managed binary.
 
-Bulk removal needs `--approve-all` after review. A single application can be
-removed explicitly with `--app NAME`. Removal verifies the exact relative
+Bulk removal needs `--approve-all` after a noninteractive review, or approval
+of the interactive removal plan. For scripted category removal, review
+`--category CATEGORY --plan` and pass the chosen commands explicitly with
+`--app NAME`. Removal verifies the exact relative
 symlink, ownership and checksums before deleting the command, payload and
 its ownership record. It does not need the application's runtime dependencies.
 User configuration, calibration, ROI, measurements and other data outside the
@@ -138,9 +158,9 @@ rolled-back install failure. For a missing command whose ownership record and
 payload are intact:
 
 ```sh
-bash 01-install.sh --app roi-crop.py --repair --plan
-sudo bash 01-install.sh --app roi-crop.py --repair
-bash 02-diagnose.sh --app roi-crop.py
+./install.sh --app roi-crop.py --repair --plan
+sudo ./install.sh --app roi-crop.py --repair
+./diagnose.sh --app roi-crop.py
 ```
 
 Repair restores only the verified link. Where the owned payload is missing or
@@ -162,18 +182,18 @@ and run the update before installing the newly selected applications.
 
 Plan readiness is `READY` or `KEEP`. Install and update report `INSTALLED`,
 `UPDATED` or `KEEP`; diagnostics report `PASS`. The summary distinguishes
-`MISSING DEPENDENCY`, `UNSUPPORTED`, `SKIPPED` and `FAIL`. Known feature
-limits and pending hardware acceptance are shown separately. Bulk installation
+`MISSING DEPENDENCY`, `UNSUPPORTED`, `SKIPPED` and `FAIL`. Relevant functional
+limits appear with the affected command. Bulk installation
 exclusions do not count as failures. An explicitly selected unsupported
 application does count as a failure.
 
 ## Update from the 90-command pilot
 
-From the new package, run `03-update.sh --all --plan` and review the removals,
-then run `03-update.sh --all` with the same prefix. This removes the eleven
+From the new package, run `./update.sh --all --plan` and review the removals,
+then run `./update.sh --all` with the same prefix. This removes the eleven
 retired commands through their ownership receipts, including installations
 containing only retired commands. It updates surviving applications in place.
-Run `02-diagnose.sh --all` afterwards. Use the same `--target` and environment
+Run `./diagnose.sh --all` afterwards. Use the same `--target` and environment
 selection for all commands. Repair restores a missing verified command link.
 Normal removal retains the shared runtime and system build tools.
 
@@ -195,7 +215,8 @@ sudo bash "$source/scripts/install/03-update.sh" --all
 
 Catalog and plan JSON use `schema: 1`. Catalog `applications` list names,
 categories, install platforms, environments, prerequisites and native build
-requirements. The plan lists host platform, prefix, selection size, per-app
+requirements. The plan lists the suite and installer versions, elapsed seconds,
+host platform, prefix, selection size, per-app
 `selected`, `status`, `managed`, `installed_version`, and dependency
 checks including their type, status and optionality. Build expectations are
 listed as `native_build`. Consumers should save every emitted report, including on exit 1 or 2.
@@ -245,9 +266,9 @@ See the [native component commands, package retention and recovery procedure](NA
 ## Ubuntu USB Full native helpers
 
 ```sh
-sudo bash 01-install.sh --app vrecorder-usb.py --science-root "$SCI_ROOT"
-bash 02-diagnose.sh --app vrecorder-usb.py
-sudo bash 03-update.sh --app vrecorder-usb.py --science-root "$SCI_ROOT"
+sudo ./install.sh --app vrecorder-usb.py --science-root "$SCI_ROOT"
+./diagnose.sh --app vrecorder-usb.py
+sudo ./update.sh --app vrecorder-usb.py --science-root "$SCI_ROOT"
 ```
 
 `apps/capture/usb/vrecorder/native/build.sh` builds `packet_bridge` and `ffv1_crc`

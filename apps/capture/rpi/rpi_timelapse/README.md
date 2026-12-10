@@ -10,8 +10,8 @@ For an existing managed installation, run the focused update on the Pi from
 the release checkout. The installed command uses the hardware Python.
 
 ```sh
-bash scripts/install/03-update.sh --app tlcam-rpi.py --plan
-sudo bash scripts/install/03-update.sh --app tlcam-rpi.py
+./update.sh --app tlcam-rpi.py --plan
+sudo ./update.sh --app tlcam-rpi.py
 /opt/sci/bin-rpi/tlcam-rpi.py --version
 ```
 
@@ -49,11 +49,19 @@ camera backend. One-shot AF runs before the capture clock starts.
 Working-directory `rpicam.json` and `roi.json` discovery follows the existing
 RPi still-camera rules; `tlcam-rpi.json` is an optional timelapse overlay.
 Relative `--output-dir` is resolved from the working directory. The session
-JSON records source paths, camera and sensor configuration, requested controls,
-same-request readbacks, and ISO. Numbered JPG/PNG images, a frame JSONL, image,
+JSON records configuration hashes, camera and sensor settings, requested controls,
+same-request readbacks and the requested gain-based ISO. Numbered JPG/PNG images, a frame JSONL, image,
 timing and camera-value CSV files, and motion pairs are stored in the session
 directory. `--force` permits replacing numbered files in a non-timestamped
 directory; otherwise existing numbers are rejected.
+
+JPEG and PNG capture metadata include the actual exposure of the saved
+request, when reported, plus the acquisition timestamp and camera model.
+`--artist NAME` and `--copyright TEXT` set optional image credits. The working
+directory's `artist.txt` can supply Artist, and `--legacy-copyright` explicitly
+uses the Artist as Copyright. The
+[metadata specification](../../../../docs/architecture/CAMERA_IMAGE_METADATA.md)
+describes precedence, portable paths and omitted fields.
 
 ## Align, start and stop
 
@@ -71,6 +79,7 @@ the active desktop's display environment.
 | ? | Show or hide the keyboard guide. |
 | P | Freeze the displayed frame. Press again to resume the live view. |
 | O | Turn the picture off in the open window. Press again to restore the live view. |
+| [ or ] | Lower or raise the displayed preview FPS limit, including while paused or off. |
 | Space or V | Show the configured ROI or the full field of view. |
 | F | Toggle fullscreen. |
 | R, G, I | Rotate the view, toggle grayscale or toggle inversion. |
@@ -81,14 +90,17 @@ the active desktop's display environment.
 The window keeps its last image during capture. Pause, preview off, help and
 display transforms leave the capture schedule and saved pixels independent of
 the display. Configure measurement rotation and ROI before launching. Use
-`--preview-fps` (1–30, default 2) to set the upper limit on display updates.
+`--preview-fps` (1–30, default 2) to set the initial upper limit on display updates.
+The speed steps are 1, 2, 3, 5, 10, 15, 20, 25 and 30 fps. Actual rendering
+depends on camera frame delivery and available time between captures. The
+display limit does not change the source `--fps` or measurement interval.
 `--preview-width` selects the lores width, up to the capture width. The preview
 fits the window while preserving aspect ratio. The default `--text-style overlay`
 shows text directly over the image. Choose `--text-style panel` for text on a
 black background. Existing schema 1.0 camera and timelapse settings still apply.
 
 The READY view and expanded help below were captured from the timelapse
-window on Niobium using a synthetic focus chart.
+window on the Raspberry Pi desktop using a synthetic focus chart.
 
 ![READY view with the compact shortcut bar](../../../../docs/testing/phase2/timelapse-ready.png)
 
@@ -104,8 +116,11 @@ yield to an imminent scheduled shot. Allow room for the capture budget when
 choosing the normal and motion intervals. Expired slots appear in the events
 file and in the final missed count.
 
-Normal output includes the active capture settings, saved filenames and a final
-count. Add `--verbose` for configuration sources and resolved controls.
+Normal output shows the image number, local dispatch time, monotonic elapsed
+time and capture-to-save duration. Date and UTC offset appear when either
+changes. The summary shows saved, failed and missed images, duration and
+termination reason. Use `--quiet` to omit the per-image rows. Add `--verbose`
+for configuration sources and resolved controls.
 `--debug` also emits camera and preview diagnostics. A failed run can leave
 images with incomplete sidecars. Keep the directory, inspect the session JSON,
 frame JSONL and timing CSV, then correct the cause before starting a new run.

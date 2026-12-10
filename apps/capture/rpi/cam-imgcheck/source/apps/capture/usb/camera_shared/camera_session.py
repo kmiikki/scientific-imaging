@@ -11,16 +11,11 @@ import re
 import shutil
 import tempfile
 import uuid
-from xml.sax.saxutils import escape
-from PIL import Image, PngImagePlugin
-from capture_common.files import path_text
-from capture_common.logfile import Reporter
+from PIL import Image, PngImagePlugin, __version__ as PILLOW_VERSION
+from capture_common.files import path_text  # Existing camera_session export
+from capture_common.logfile import Reporter  # Existing camera_session export
 from camera_shared.camera_common import validate_config, validate_filename_part, effective_camera
-
-
-
-
-
+from camera_shared.image_metadata import image_exif, image_xmp
 
 def image_name(number, still, fmt):
     digits = still['digits']
@@ -51,25 +46,41 @@ def create_session_paths(base, still, now=None, force=False):
     return session_id, directory, log
 
 
-def encode_image(frame, fmt, quality, artist):
-    # PIL handles both lossless PNG and JPEG including artist metadata.
+def encode_image(frame, fmt, quality, artist='', *, metadata=None, copyright=''):
+    """Encode once; callers publish and hash this final metadata-bearing payload."""
     rgb = frame[:, :, ::-1] if frame.ndim == 3 else frame
     image = Image.fromarray(rgb)
     output = io.BytesIO()
+    exif = image_exif(image.size, image.mode, fmt, metadata, artist, copyright)
+    xmp = image_xmp(metadata, artist, copyright)
     if fmt == 'jpg':
-        exif = Image.Exif()
-        if artist:
-            # Standard EXIF ASCII Artist where possible, UTF-8 bytes otherwise.
-            exif[315] = artist if artist.isascii() else artist.encode('utf-8')
-        options = {}
-        if artist:
-            options['xmp'] = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator><rdf:Seq><rdf:li>' + escape(artist) + '</rdf:li></rdf:Seq></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>').encode('utf-8')
-        image.save(output, 'JPEG', quality=quality, exif=exif, **options)
-    else:
+        options = {'exif': exif} if exif else {}
+        native_xmp = tuple(map(int, PILLOW_VERSION.split('.')[:2])) >= (11, 0)
+        if xmp and native_xmp:
+            options['xmp'] = xmp
+        image.save(output, 'JPEG', quality=quality, **options)
+        if xmp and not native_xmp:
+            # Pillow before 11.0 cannot write JPEG XMP. Add one APP1 marker
+            # after JFIF/EXIF without decoding or recompressing pixels.
+            app1 = b'http://ns.adobe.com/xap/1.0/\x00' + xmp
+            with output.getbuffer() as jpeg:
+                pos = 2  # Start of image marker
+                while jpeg[pos:pos + 2] in (b'\xff\xe0', b'\xff\xe1'):
+                    pos += 2 + int.from_bytes(jpeg[pos + 2:pos + 4], 'big')
+                return b''.join((jpeg[:pos], b'\xff\xe1', (len(app1) + 2).to_bytes(2, 'big'),
+                                 app1, jpeg[pos:]))
+    elif fmt == 'png':
         meta = PngImagePlugin.PngInfo()
         if artist:
             meta.add_itxt('Author', artist)
-        image.save(output, 'PNG', pnginfo=meta)
+        if copyright:
+            meta.add_itxt('Copyright', copyright)
+        if xmp:
+            meta.add_itxt('XML:com.adobe.xmp', xmp.decode('utf-8'))
+        options = {'exif': exif} if exif else {}
+        image.save(output, 'PNG', pnginfo=meta, **options)
+    else:
+        raise ValueError(f'Unsupported image format: {fmt}')
     return output.getvalue()
 
 

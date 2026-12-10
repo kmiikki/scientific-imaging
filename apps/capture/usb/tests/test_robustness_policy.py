@@ -163,7 +163,7 @@ class TimelapseTests(unittest.TestCase):
         vt=rt.VirtualTime();clock=SessionClock(counter=vt.now);camera=rt.FakeCamera(vt)
         store=rt.SessionStorage(resolved,{},dict(controls={},source='fake'));self.addCleanup(store.close)
         save=store.save_image;count=0
-        def saving(number,pixels):
+        def saving(number, pixels, *metadata):
             nonlocal count
             count+=1
             if count in bad:
@@ -171,7 +171,7 @@ class TimelapseTests(unittest.TestCase):
                 if hard:raise OSError(errno.ENOSPC,'full')
                 if write:raise OSError(errno.EIO,'one file write failed')
                 raise ValueError('one image encode failed')
-            return save(number,pixels)
+            return save(number, pixels, *metadata)
         store.save_image=saving
         get=camera.get
         def acquiring(**kw):
@@ -247,11 +247,11 @@ class ProgramTests(unittest.TestCase):
     run_loop=phase.MainLoopTests.run_loop
     def test_one_image_error_program_continues(self):
         save=rt.SessionStorage.save_image;calls=0
-        def fail_once(store,number,pixels):
+        def fail_once(store, number, pixels, *metadata):
             nonlocal calls
             calls+=1
             if calls==2:raise ValueError('local image encoding failed')
-            return save(store,number,pixels)
+            return save(store, number, pixels, *metadata)
         with patch.object(rt.SessionStorage,'save_image',fail_once):
             m,s,rows,c=self.run_loop(phase.plan([phase.phase(interval=1,when={'after_s':4})]))
         self.assertEqual(s.document['session']['camera_program']['state'],'COMPLETED')

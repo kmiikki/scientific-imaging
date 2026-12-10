@@ -31,7 +31,10 @@ from camera_shared.backends.usb.camera_capture_usb import (FrameStream, apply_se
 from camera_shared.camera_session import (Reporter, image_name, existing_numbers, create_session_paths,
     encode_image, save_capture)
 
-VERSION = '0.3.6'
+from camera_shared.dataset_metadata import portable_config_sources, portable_roi
+from camera_shared.image_metadata import capture_metadata, resolve_attribution
+
+VERSION = '0.3.7'
 MISSING = object()
 
 
@@ -580,7 +583,10 @@ def parser():
     p.add_argument('--text', action=argparse.BooleanOptionalAction, default=None)
     p.add_argument('--format', choices=('jpg', 'png'))
     p.add_argument('--quality', type=int)
-    p.add_argument('--artist')
+    p.add_argument('--artist', help='optional image author, or empty to disable artist.txt')
+    p.add_argument('--copyright', help='optional image copyright notice')
+    p.add_argument('--legacy-copyright', action=argparse.BooleanOptionalAction, default=None,
+                   help='use Artist as Copyright when no independent notice is configured')
     p.add_argument('--csv', action=argparse.BooleanOptionalAction, default=None, help='one baseline JSON and per-image CSV metadata')
     roi = p.add_mutually_exclusive_group()
     roi.add_argument('--roi', type=Path)
@@ -748,7 +754,7 @@ def configure(args, report):
         for mode in modes:
             report.write(f'{mode["width"]}x{mode["height"]} {mode["pixel_format"]}: {mode["fps"]} fps')
         return None
-    mapping = {'datetime_dir': 'still.datetime_dir', 'name':'still.name', 'prefix':'still.prefix', 'digits':'still.digits', 'start':'still.start', 'artist':'artist', 'preview':'preview.enabled', 'fullscreen':'preview.fullscreen', 'text':'preview.text'}
+    mapping = {'datetime_dir': 'still.datetime_dir', 'name':'still.name', 'prefix':'still.prefix', 'digits':'still.digits', 'start':'still.start', 'artist':'artist', 'copyright':'copyright', 'legacy_copyright':'legacy_copyright', 'preview':'preview.enabled', 'fullscreen':'preview.fullscreen', 'text':'preview.text'}
     for arg, path in mapping.items():
         value = getattr(args, arg)
         if value is not None:
@@ -780,9 +786,10 @@ def configure(args, report):
         return value
 
     report.write('Output settings')
+    capture['artist'], _ = resolve_attribution(capture.get('artist'), '')
     field(capture, CAPTURE_DEFAULTS, 'still.datetime_dir', 'Create datetime directory')
     for path, label in (('still.name','Session name'), ('still.prefix','Image prefix'), ('artist','Artist')):
-        field(capture, CAPTURE_DEFAULTS, path, label, valid=validate_filename_part if path != 'artist' else None, optional=True)
+        field(capture, CAPTURE_DEFAULTS, path, label, valid=validate_filename_part if path.startswith('still.') else None, optional=True)
     field(capture, CAPTURE_DEFAULTS, 'still.metadata_mode', 'Metadata mode (json/csv)', str, one_of(('json','csv')), optional=True)
     digits = field(capture, CAPTURE_DEFAULTS, 'still.digits', 'Number of digits (1-6)', int, in_range(1,6,True))
     field(capture, CAPTURE_DEFAULTS, 'still.start', f'First image number (0-{10**digits-1})', int, in_range(0,10**digits-1,True))
@@ -871,6 +878,8 @@ def configure(args, report):
     else:
         capture['preview'].setdefault('fullscreen',False)
         capture['preview'].setdefault('text',True)
+    capture['artist'], capture['copyright'] = resolve_attribution(
+        capture['artist'], capture.get('copyright'), legacy_copyright=capture.get('legacy_copyright', False))
     tree['capture'] = capture
     tree['cameras'][key] = settings
     validate_config(tree, 'usb', resolved=False)
@@ -973,6 +982,10 @@ def run(args, report):
     report.write(ui_summary(camera,mode,capture,roi,display,sources,settings=settings,verbose=args.verbose))
     still = capture['still']
     session_id, directory, log = create_session_paths(args.output_dir,still,force=args.force)
+    source_records = [
+        item.get('source') if item.get('role') == 'roi_resource' else item for item in sources
+    ]
+    portable_sources = portable_config_sources(filter(None, source_records), root=directory)
     fmt = settings['image']['format']
     found = existing_numbers(directory,still,fmt)
     if not args.force and found and max(found) >= still['start']:
@@ -1084,7 +1097,12 @@ def run(args, report):
     def save_job(image, snapshot, name, meta):
         category='encode'
         try:
-            encoded = encode_image(image,fmt,settings['image'].get('quality',90),capture.get('artist',''))
+            received = snapshot['session']['capture']
+            metadata = capture_metadata(
+                software=f'camera-usb.py {VERSION}', acquired_at=received['frame_received_at'],
+                camera={'model': camera['name']}, session_id=session_id, number=received['number'])
+            encoded = encode_image(image, fmt, settings['image'].get('quality', 90), capture['artist'],
+                                   metadata=metadata, copyright=capture['copyright'])
             category='transaction'
             result = save_capture(directory,name,meta,encoded,snapshot,args.force,csv_state=csv_state)
             jobs.put((True,result,None))
@@ -1283,12 +1301,15 @@ def run(args, report):
                     capture['preview']['text']=text
                     capture['preview']['fullscreen']=window.fullscreen if window else False
                     snapshot=committed_config(tree,'usb',tool='camera-usb.py',stem=stem,hardware_key=camera['key'])
-                    snapshot['general'].pop('output_dir',None)
+                    snapshot['general']['output_dir'] = '.'
                     snapshot['defaults']={}
                     # Materialize every hardware branch; disable never retains ROI.
                     for k,v in tree['cameras'].items():
-                        snapshot['cameras'][k]=deep_merge(tree['defaults'],v)
-                    snapshot['config_meta'].update({'tool_version':VERSION,'sources':sources,'overrides':deepcopy(q.overrides),'path_style':'absolute' if args.absolute_paths else 'relative'})
+                        settings_copy = deep_merge(tree['defaults'], v)
+                        if 'roi' in settings_copy:
+                            settings_copy['roi'] = portable_roi(settings_copy['roi'])
+                        snapshot['cameras'][k] = settings_copy
+                    snapshot['config_meta'].update({'tool_version':VERSION,'sources':portable_sources,'overrides':deepcopy(q.overrides),'path_style':'dataset-relative'})
                     actual_roi={'enabled':bounds is not None}
                     if roi:
                         actual_roi.update(roi['roi']['absolute'])
@@ -1300,7 +1321,7 @@ def run(args, report):
                         poll_preview()
                     # Readback is a fresh observation, not claimed sensor exposure metadata.
                     readback=read_controls(camera)
-                    snapshot['session'].update({'id':session_id,'serial':camera.get('serial'),'started_at':started.isoformat(),'ready_at':ready_wall.isoformat(),'capture':{'attempt':shot_attempt,'failed_shots':failed_shots,'number':number,'number_text':f'{number:0{still["digits"]}d}','frame_received_at':packet[2].isoformat(timespec='milliseconds'),'elapsed_s':packet[1]-ready_mono,'image_file':name,'snapshot_file':meta,'log_file':log.name,'width':image.shape[1],'height':image.shape[0]},'readback':{'observed_at':datetime.now().astimezone().isoformat(),'stream':stream.actual,'controls':readback},'applied_roi':actual_roi,'options':{'force':args.force,'once':args.once,'interactive':args.interactive,'absolute_paths':args.absolute_paths}})
+                    snapshot['session'].update({'id':session_id,'started_at':started.isoformat(),'ready_at':ready_wall.isoformat(),'capture':{'attempt':shot_attempt,'failed_shots':failed_shots,'number':number,'number_text':f'{number:0{still["digits"]}d}','frame_received_at':packet[2].isoformat(timespec='milliseconds'),'elapsed_s':packet[1]-ready_mono,'image_file':name,'snapshot_file':meta,'log_file':log.name,'width':image.shape[1],'height':image.shape[0]},'readback':{'observed_at':datetime.now().astimezone().isoformat(),'synchronized_with_image':False,'stream':stream.actual,'controls':readback},'applied_roi':actual_roi,'options':{'force':args.force,'once':args.once,'interactive':args.interactive,'absolute_paths':args.absolute_paths}})
                     if csv_state is not None:
                         snapshot['session']['capture']['csv_file']=csv_state['filename']
                     pending={'attempt':shot_attempt,'name':name,'meta':meta,'wall':packet[2],'mono':packet[1],'shape':image.shape,'rotate':int(settings['transforms']['rotate'])%360}

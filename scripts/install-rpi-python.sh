@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Copy the real Python entrypoints and their source-relative helpers.
+# Stage standalone Raspberry Pi Python entrypoints for packaging and tests.
+# For managed installation, use ../install.sh from the repository root.
 # An explicit absolute prefix keeps staging checks separate from /opt.
 if [[ $# -ne 1 || "$1" != /* ]]; then
     echo "Usage: $0 ABSOLUTE_INSTALL_ROOT" >&2
+    echo "For managed installation, run ./install.sh from the repository root." >&2
     exit 2
 fi
 

@@ -3,9 +3,9 @@
 Tools for scientific camera capture, calibration, region-of-interest selection,
 image analysis, perspective geometry and video workflows.
 
-**Phase 2 version 1.2.1 · PENDING ACCEPTANCE**
+**Scientific Imaging 1.2.2**
 
-[Changelog](CHANGELOG.md) · [Raspberry Pi timelapse guide](apps/capture/rpi/rpi_timelapse/README.md) · [Phase 2 results](docs/testing/PHASE_2_ACCEPTANCE.md) · [Phase 1 acceptance](docs/testing/PHASE_1_ACCEPTANCE.md)
+[Changelog](CHANGELOG.md) · [Raspberry Pi timelapse guide](apps/capture/rpi/rpi_timelapse/README.md) · [1.2.2 verification](docs/testing/RELEASE_1_2_2.md)
 
 ## Applications and platforms
 
@@ -27,23 +27,29 @@ Raspberry Pi OS Trixie ARM64 and Ubuntu use the shell installer. Windows x64 use
 
 ## Installation and requirements
 
-Start from a reviewed local checkout or extracted source release. On Raspberry Pi
-OS Trixie, open the installer and accept the default to select the standard applications.
+Start from the root of a reviewed local checkout or extracted source release.
+On Raspberry Pi OS Trixie, open the installer and accept the default to select
+the standard applications.
 On Ubuntu, supply the verified existing Scientific Python root as
 `--science-root /absolute/science-root` when running under sudo.
 
 ```sh
-cd scientific-imaging/scripts/install
-sudo bash 01-install.sh
+cd scientific-imaging
+sudo ./install.sh
 ```
 
 For unattended setup, use the same reviewed source and run the plan first.
 
 ```sh
-bash 01-install.sh --all --plan
-sudo bash 01-install.sh --all
-bash 02-diagnose.sh --all
+./install.sh --all --plan
+sudo ./install.sh --all
+./diagnose.sh --all
 ```
+
+Run `sudo ./update.sh` from the new source checkout to update the installed
+selection, or `sudo ./remove.sh` to review and remove managed applications.
+Run `./diagnose.sh` to choose which installed applications to check. Each
+menu offers application status and selection by category or command.
 
 The Pi uses `/opt/lab314` for general applications and `/opt/rpi` for CSI
 applications. Ubuntu uses an existing Scientific Python `science` environment.
@@ -89,6 +95,8 @@ platform dependencies. Automated tests do not replace physical camera, GUI,
 long-duration or power-loss acceptance. The experimental storage backend has
 additional exact FFmpeg ABI and Linux/ext4 requirements; it remains opt-in.
 The `sres` and `superres` float normalization is tested with NumPy 2.
+For long camera measurements, use the [resource logger and lifecycle procedures](docs/testing/RESOURCE_MONITORING.md)
+and the [portable camera metadata specification](docs/architecture/CAMERA_IMAGE_METADATA.md).
 
 ## Citing a version
 

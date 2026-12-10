@@ -1,4 +1,4 @@
-# Cam-imgcheck v0.2.0
+# Cam-imgcheck v0.2.1
 
 Check Raspberry Pi CSI camera exposure settings and still-image brightness.
 The launcher is under `apps/capture/rpi/cam-imgcheck/`; its `source/` subdirectory
@@ -96,6 +96,14 @@ balance may change between requests. The comparison uses uncompressed pixels.
 A paused lores save records `camera.frame_role = "paused"`, the lores rectangle,
 its corresponding native main rectangle, the original sensor timestamp and
 analysis of the frozen pixels. A paused main save retains main pixels.
+
+JPEG and PNG contain EXIF and XMP from the request that supplied the saved
+pixels. A reference PNG carries its own request metadata. Optional attribution
+comes from `--artist` and `--copyright`, the `capture` block in `rpicam.json`,
+or the first line of `artist.txt` in the working directory. Use
+`--legacy-copyright` to reuse Artist as Copyright. The JSON sidecar retains
+analysis and checksums, and records configuration hashes with dataset-local
+paths when available.
 
 One operator-confirmed tr2/IMX708 reference and still pair captured with v0.1.2
 passed all nine digital limits at 42,906 µs, gain 2 and manual focus 1.0 D.

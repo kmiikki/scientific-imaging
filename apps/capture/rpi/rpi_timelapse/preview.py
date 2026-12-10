@@ -14,12 +14,14 @@ from camera_shared.camera_preview import crop_image, transform_image
 
 HELP = (
     ('Measurement', (('Enter', 'Start when ready'), ('Ctrl+C', 'Stop in terminal after current image'))),
-    ('Preview', (('P', 'Pause / resume view'), ('O', 'Preview off / on'), ('F', 'Fullscreen'),
+    ('Preview', (('P', 'Pause / resume view'), ('O', 'Preview off / on'), ('[ / ]', 'Preview FPS'),
+                 ('F', 'Fullscreen'),
                  ('Space / V', 'ROI / FOV'), ('R', 'Rotate'), ('G', 'Grayscale'),
                  ('I', 'Inverse'), ('T', 'Status text'), ('?', 'Hide help'),
                  ('Q / Esc', 'Close preview only'))),
 )
-COMPACT = (('', (('?', 'Help'), ('P', 'Pause / resume'), ('O', 'Off / on'))),)
+COMPACT = (('', (('?', 'Help'), ('P', 'Pause / resume'), ('O', 'Off / on'), ('[ / ]', 'FPS'))),)
+PREVIEW_FPS_STEPS = (1, 2, 3, 5, 10, 15, 20, 25, 30)
 
 
 class TimelapsePreview:
@@ -46,7 +48,7 @@ class TimelapsePreview:
         self.status = 'READY'
         self.period = .5
         self.collecting = False
-        self.next_sample = 0.0
+        self.last_sample_at = None
         # The Picamera2 callback is the sole producer, the GUI the sole consumer.
         # deque append/pop are atomic and maxlen bounds retained data during a save.
         self.frames = deque(maxlen=1)
@@ -54,6 +56,8 @@ class TimelapsePreview:
         self.show_count = self.poll_count = self.sample_count = 0
         self.show_thread = self.poll_thread = None
         self.first_show_at = self.last_show_at = self.last_image_shape = None
+        self.first_live_at = self.last_live_at = None
+        self.live_renders = 0
         self.close_reason = None
         if self.window is not None:
             self.window.minimum_image_size = (160, 120)
@@ -63,9 +67,9 @@ class TimelapsePreview:
         if not self.collecting:
             return
         now = time.monotonic()
-        if now < self.next_sample:
+        if self.last_sample_at is not None and now - self.last_sample_at < self.period:
             return
-        self.next_sample = now + self.period
+        self.last_sample_at = now
         try:
             frame = request.make_array('lores')
             if self.collecting:
@@ -87,7 +91,7 @@ class TimelapsePreview:
                 frame = self.frames.pop()
                 if isinstance(frame, str):
                     raise RuntimeError(frame)
-                self.show(frame, self.status)
+                self.show(frame, self.status, live=True)
         except Exception as exc:
             print(f'WARNING: Preview closed: {exc}', file=sys.stderr, flush=True)
             self.close('display_error')
@@ -95,7 +99,7 @@ class TimelapsePreview:
             return remaining
         return min(.1, self.period, remaining)
 
-    def show(self, frame, status='READY'):
+    def show(self, frame, status='READY', *, live=False):
         if self.window is None:
             return
         image = np.zeros((2, 2, 3), np.uint8) if self.off else self.display_image(frame)
@@ -115,6 +119,8 @@ class TimelapsePreview:
             lines = [status]
         if self.text and not self.off and not self.help:
             lines.append('VIEW ' + ('ROI' if self.roi_view else 'FOV'))
+        if self.text or self.help:
+            lines.append(f'Preview limit {1 / self.period:g} fps')
         sections = HELP if self.help else COMPACT
         overlay = None
         if self.help or self.text:
@@ -124,6 +130,11 @@ class TimelapsePreview:
         self.show_thread = threading.get_ident()
         self.last_show_at = time.monotonic()
         self.first_show_at = self.first_show_at or self.last_show_at
+        if live:
+            self.live_renders += 1
+            self.last_live_at = self.last_show_at
+            if self.first_live_at is None:
+                self.first_live_at = self.last_live_at
         self.last_image_shape = tuple(image.shape)
 
     def display_image(self, frame):
@@ -155,6 +166,13 @@ class TimelapsePreview:
         elif key == 'o':
             self.off = not self.off
             self.paused = False
+        elif key in ('[', ']'):
+            fps = 1 / self.period
+            if key == '[':
+                fps = max((step for step in PREVIEW_FPS_STEPS if step < fps), default=PREVIEW_FPS_STEPS[0])
+            else:
+                fps = min((step for step in PREVIEW_FPS_STEPS if step > fps), default=PREVIEW_FPS_STEPS[-1])
+            self.period = 1 / fps
         elif key == '?':
             self.help = not self.help
         elif key in (' ', 'v') and self.bounds:
@@ -172,7 +190,7 @@ class TimelapsePreview:
             self.text = not self.text
         else:
             return
-        if key in ('p', 'o'):
+        if key in ('p', 'o', '[', ']'):
             self.collecting = False
             self.frames.clear()
         if self.last_frame is not None:
@@ -182,6 +200,9 @@ class TimelapsePreview:
         result = {'enabled': self.enabled, 'window_open': self.window is not None,
                   'show_count': self.show_count, 'poll_count': self.poll_count,
                   'lores_samples': self.sample_count,
+                  'requested_preview_fps': 1 / self.period,
+                  'live_renders': self.live_renders,
+                  'first_live_at': self.first_live_at, 'last_live_at': self.last_live_at,
                   'created_thread': self.created_thread,
                   'show_thread': self.show_thread, 'poll_thread': self.poll_thread,
                   'first_show_at': self.first_show_at, 'last_show_at': self.last_show_at,

@@ -7,16 +7,19 @@ independently of PYTHONPATH.
 """
 from __future__ import annotations
 
+VERSION = "1.0.1"
+
 if __name__ == "__main__":
     import sys
 
     if sys.argv[1:] == ["--version"]:
-        print("roi-camera-rpi.py 1.0.0")
+        print(f"roi-camera-rpi.py {VERSION}")
         raise SystemExit(0)
 
 import argparse
 from contextlib import contextmanager
 from copy import deepcopy
+from datetime import datetime
 import importlib.util
 import json
 import math
@@ -462,6 +465,31 @@ def _write_fov(path: Path, image) -> None:
         raise ROICameraError(f"unable to write {path.name}")
 
 
+def _load_capture_support():
+    usb_helpers = Path(__file__).resolve().parent.parent.parent.parent / "apps/capture/usb"
+    if usb_helpers.is_dir() and str(usb_helpers) not in sys.path:
+        sys.path.insert(0, str(usb_helpers))
+    from camera_shared import image_metadata
+    return image_metadata
+
+
+def _capture_png_writer(camera, attribution):
+    _load_capture_support()
+    from camera_shared.camera_session import encode_image
+    from camera_shared.image_metadata import capture_metadata
+
+    artist, copyright_notice = attribution
+
+    def write(path, pixels, record):
+        metadata = capture_metadata(
+            software=f"{TOOL_NAME} {VERSION}", acquired_at=record.get("frame_received_at"),
+            camera=camera, actual=record.get("frame_metadata"),
+            white_balance_mode=record.get("white_balance", {}).get("mode"))
+        path.write_bytes(encode_image(pixels, "png", 90, artist, metadata=metadata,
+                                      copyright=copyright_notice))
+    return write
+
+
 def _preview_and_capture(
     cap: PicameraCapture,
     camera: dict[str, Any],
@@ -472,6 +500,7 @@ def _preview_and_capture(
     initial_exposure_ms: float | None,
     selector_module=None,
     legacy_file: bool = False,
+    write_capture=None,
 ):
     # Warm up the stream with a few frames.  Do not impose a fixed multi-second
     # delay; the latest frame is always used when Enter/Space is pressed.
@@ -635,7 +664,10 @@ def _preview_and_capture(
                 continue
 
             if key in (10, 13, 32):
-                _write_fov(output_path, processed)
+                if write_capture is None:
+                    _write_fov(output_path, processed)
+                else:
+                    write_capture(output_path, processed, cap.preview_record)
                 print(f"Captured: {output_path}")
                 return True
 
@@ -833,6 +865,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--list-modes", action="store_true",
                         help="Open selected camera to list modes, without starting capture.")
     parser.add_argument("--selector", metavar="FILE", help="roi-select.py path (default: alongside program).")
+    parser.add_argument("--artist", help="Optional image author, or empty to disable artist.txt.")
+    parser.add_argument("--copyright", help="Optional image copyright notice.")
+    parser.add_argument("--legacy-copyright", action=argparse.BooleanOptionalAction, default=None,
+                        help="Use Artist as Copyright when no independent notice is configured.")
     parser.add_argument("--legacy-file", action="store_true", help="Capture, then launch file ROI selector.")
     parser.add_argument("-f", "--force", action="store_true", help="Overwrite workflow outputs without asking.")
     args = parser.parse_args(argv)
@@ -1379,6 +1415,8 @@ class PicameraCapture:
                 self.flush = None
                 if record_preview:
                     self.preview_record = self._snapshot()
+                    self.preview_record["frame_received_at"] = datetime.now().astimezone().isoformat(
+                        timespec="microseconds")
                 return True, frame
             except Exception as exc:
                 self.focus_state["verified"] = False
@@ -1611,6 +1649,11 @@ def _publish_outputs(stage: Path, output_dir: Path, *, force: bool):
 
 
 def _write_metadata(stage, data, capture, workflow):
+    if capture:
+        identity = _load_capture_support().public_camera_identity(capture.get("camera"))
+        from camera_shared.dataset_metadata import portable_request_metadata
+        capture = dict(capture, camera=identity,
+                       frame_metadata=portable_request_metadata(capture.get("frame_metadata")))
     record = {"tool": TOOL_NAME, "workflow": workflow, "image": data["image"],
               "files": {"fov": FOV_FILENAME, "roi": ROI_FILENAME, "crop": ROI_IMAGE_FILENAME},
               "capture": capture}
@@ -1618,7 +1661,7 @@ def _write_metadata(stage, data, capture, workflow):
         json.dumps(record, indent=2, default=str, allow_nan=False) + "\n", encoding="utf-8")
 
 
-def _save_live_selection(selector_module, raw_roi, frame, output_dir: Path, *, force: bool, metadata=None):
+def _save_live_selection(selector_module, raw_roi, frame, output_dir: Path, *, force: bool, metadata=None, write_capture=None):
     height, width = frame.shape[:2]
     data = roi_common.create_roi(
         width, height, *raw_roi, name="roi", arbitrary_dimensions=False, adjustment="grow",
@@ -1626,8 +1669,12 @@ def _save_live_selection(selector_module, raw_roi, frame, output_dir: Path, *, f
     crop = selector_module.crop_final_roi(frame, data)
     with tempfile.TemporaryDirectory(prefix=".roi-camera-", dir=output_dir) as temp:
         stage = Path(temp)
-        _write_fov(stage / FOV_FILENAME, frame)
-        selector_module.write_selected_image(stage / ROI_IMAGE_FILENAME, crop)
+        if write_capture is None:
+            _write_fov(stage / FOV_FILENAME, frame)
+            selector_module.write_selected_image(stage / ROI_IMAGE_FILENAME, crop)
+        else:
+            write_capture(stage / FOV_FILENAME, frame, metadata)
+            write_capture(stage / ROI_IMAGE_FILENAME, crop, metadata)
         roi_common.save_roi(data, stage / ROI_FILENAME)
         _write_metadata(stage, data, metadata, "live (display effects do not alter saved source)")
         _publish_outputs(stage, output_dir, force=force)
@@ -1650,7 +1697,7 @@ def _launch_selector(selector, fov_path, output_dir, *, overwrite_authorized):
     return subprocess.run(argv, check=False).returncode
 
 
-def _finish_legacy(selector, stage, output_dir, *, force, metadata=None):
+def _finish_legacy(selector, stage, output_dir, *, force, metadata=None, write_capture=None):
     rc = _launch_selector(selector, stage / FOV_FILENAME, stage, overwrite_authorized=False)
     if rc:
         return rc
@@ -1660,6 +1707,12 @@ def _finish_legacy(selector, stage, output_dir, *, force, metadata=None):
     data = roi_common.load_roi(stage / ROI_FILENAME)
     data["selection"]["reference"] = FOV_FILENAME
     roi_common.save_roi(data, stage / ROI_FILENAME, overwrite=True)
+    if write_capture is not None:
+        crop_path = stage / ROI_IMAGE_FILENAME
+        pixels = cv2.imdecode(np.frombuffer(crop_path.read_bytes(), np.uint8), cv2.IMREAD_UNCHANGED)
+        if pixels is None:
+            raise ROICameraError("unable to read the selected crop")
+        write_capture(crop_path, pixels, metadata)
     _write_metadata(stage, data, metadata, "legacy-file (display grayscale/inverse applied to saved source)")
     _publish_outputs(stage, output_dir, force=force)
     print("Saved: " + ", ".join(str(output_dir / name) for name in OUTPUT_NAMES))
@@ -1724,6 +1777,14 @@ def main(argv=None) -> int:
             mode = _choose_mode(modes, args.sensor_mode)
             resolution = args.resolution or _config_resolution(config, camera["key"]) or tuple(mode["size"])
             settings = _effective_settings(config, camera["key"])
+            resolve_attribution = _load_capture_support().resolve_attribution
+            configured = config.get("capture", {})
+            attribution = resolve_attribution(
+                configured.get("artist") if args.artist is None else args.artist,
+                configured.get("copyright") if args.copyright is None else args.copyright,
+                legacy_copyright=(configured.get("legacy_copyright", False)
+                                  if args.legacy_copyright is None else args.legacy_copyright))
+            write_capture = _capture_png_writer(camera, attribution)
             automatic, exposure_ms = cap.configure(mode, resolution, settings,
                                                    exposure_ms=args.exposure, gain=args.gain,
                                                    af_mode=args.af_mode, af_lock=args.af_lock,
@@ -1741,7 +1802,7 @@ def main(argv=None) -> int:
                 captured = _preview_and_capture(
                     cap, camera, cap.controls, stage / FOV_FILENAME,
                     initial_auto_exposure=automatic, initial_exposure_ms=exposure_ms,
-                    selector_module=selector_module, legacy_file=args.legacy_file)
+                    selector_module=selector_module, legacy_file=args.legacy_file, write_capture=write_capture)
                 metadata = deepcopy(cap.preview_record)
                 cap.release()
                 cv2.destroyAllWindows()
@@ -1751,9 +1812,10 @@ def main(argv=None) -> int:
                 if isinstance(captured, tuple):
                     raw_roi, frame = captured
                     _save_live_selection(selector_module, raw_roi, frame, output_dir,
-                                         force=overwrite, metadata=metadata)
+                                         force=overwrite, metadata=metadata, write_capture=write_capture)
                     return 0
-                return _finish_legacy(selector, stage, output_dir, force=overwrite, metadata=metadata)
+                return _finish_legacy(selector, stage, output_dir, force=overwrite, metadata=metadata,
+                                      write_capture=write_capture)
         except ROICameraError as exc:
             if cap.started and not args.list_modes:
                 _write_failure_report(output_dir, cap, exc)

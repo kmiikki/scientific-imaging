@@ -417,7 +417,11 @@ class Tests(unittest.TestCase):
         image = Image.open(self.tmp/'0001.png')
         self.assertEqual(image.size, (128, 96))
         controls = snapshot['session']['readback']['controls']
-        self.assertEqual(image.getpixel((0, 0))[0], controls['TestPixel'])
+        paired = next(request.metadata for request in fake.requests
+                      if request.metadata['SensorTimestamp'] == controls['SensorTimestamp'])
+        self.assertEqual(image.getpixel((0, 0))[0], paired['TestPixel'])
+        self.assertNotIn('TestPixel', controls)
+        self.assertEqual(controls['ExposureTime'], paired['ExposureTime'])
         self.assertEqual(image.info['Author'], 'Test Artist')
         self.assertEqual(snapshot['session']['readback']['details']['af']['actual_lens_position'], 0.)
         self.assertEqual(snapshot['session']['readback']['details']['af']['method'], 'value')
@@ -426,6 +430,29 @@ class Tests(unittest.TestCase):
         m.common.validate_config(snapshot, 'rpi')
         fake.close.assert_called_once()
         self.assertTrue(all(r.released for r in fake.requests))
+
+    def test_copied_jpeg_keeps_actual_exposure_and_config_is_portable(self):
+        config = self.tmp / 'camera-private.json'
+        config.write_text(json.dumps(m.common.create_config('rpi')))
+        code, _ = self.run_app(['--format', 'jpg', '--exposure', '20', '--artist', 'Aino',
+                                '--copyright', 'Laboratory', '--config', str(config)])
+        self.assertEqual(code, 0)
+        snapshot = self.snapshots()[0]
+        self.assertEqual(snapshot['general']['output_dir'], '.')
+        self.assertEqual(snapshot['config_meta']['sources'][0]['path'], config.name)
+        self.assertNotIn(str(self.tmp), json.dumps(snapshot))
+        path = self.tmp / '0001.jpg'
+        with tempfile.TemporaryDirectory() as shared:
+            copied = Path(shared) / 'standalone.jpg'
+            copied.write_bytes(path.read_bytes())
+            with Image.open(copied) as image:
+                exif = image.getexif()
+                self.assertEqual(exif[315], 'Aino')
+                self.assertEqual(exif[33432], 'Laboratory')
+                self.assertEqual(exif[272], 'test-hq')
+                actual = snapshot['session']['readback']['controls']['ExposureTime']
+                self.assertAlmostEqual(float(exif.get_ifd(34665)[33434]), actual / 1e6)
+        self.assertEqual(snapshot['session']['capture']['sha256'], hashlib.sha256(path.read_bytes()).hexdigest())
 
     def test_iso_request_and_gain_readbacks_in_snapshot(self):
         code, _ = self.run_app(['--ISO', '150', '--lens-position', '1'], FakeCamera(True))
@@ -545,11 +572,11 @@ class Tests(unittest.TestCase):
         entered, release = threading.Event(), threading.Event()
         original = m.storage.encode_image
         calls = 0
-        def encode(*args):
+        def encode(*args, **kwargs):
             entered.set()
             if not release.wait(3):
                 raise AssertionError('UI never polled during save')
-            return original(*args)
+            return original(*args, **kwargs)
         def key(delay):
             nonlocal calls
             calls += 1
@@ -629,11 +656,11 @@ class Tests(unittest.TestCase):
         original = m.storage.encode_image
         fake = FakeCamera()
         calls = 0
-        def encode(*args):
+        def encode(*args, **kwargs):
             entered.set()
             time.sleep(.08)
             self.assertFalse(fake.closed)
-            return original(*args)
+            return original(*args, **kwargs)
         def key(delay):
             nonlocal calls
             calls += 1

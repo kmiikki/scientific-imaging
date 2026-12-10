@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""EXP Raspberry Pi / Picamera2 v1.1. USB v0.13 search and statistics port.
+"""EXP Raspberry Pi / Picamera2. USB v0.13 search and statistics port.
 Source SHA256 a405214ccaea1894a399bdcdf0fa9b48272e28e52dfb2337043429c763f23f5d.
 Camera imports are lazy. See README-rpi.md for timing and platform differences.
 """
 from __future__ import annotations
-import argparse, csv, math, os, re, sys, time, json, struct, signal
+import argparse, csv, hashlib, math, os, re, sys, time, json, struct, signal
 from dataclasses import dataclass, asdict
 from datetime import datetime
 from pathlib import Path
@@ -13,12 +13,16 @@ _SHARED_ROOT = (_HERE if (_HERE/'camera_shared'/'__init__.py').is_file()
                 else _HERE.parents[1] / 'capture' / 'usb')
 if str(_SHARED_ROOT) not in sys.path:
     sys.path.insert(0, str(_SHARED_ROOT))
+from camera_shared.camera_session import encode_image
 from camera_shared.controls import ExposureReadbackTracker
+from camera_shared.dataset_metadata import portable_request_metadata
+from camera_shared.image_metadata import capture_metadata, public_camera_identity, resolve_attribution
+from capture_common.files import atomic_bytes
 from camera_shared.iso import iso_to_analogue_gain
 import cv2
 import numpy as np
 import matplotlib.pyplot as plt
-VERSION = "1.1"
+VERSION = "1.1.1"
 PROGRAM_NAME = "autoexp-rpi.py"
 DEFAULT_PREFIX = "autoexp"
 PREVIEW_WINDOW_NAME = "EXP Raspberry Pi - ROI preview"
@@ -361,6 +365,10 @@ def parse_args() -> argparse.Namespace:
                         help='Strict fence allowance (default 50 us); final readback uses max(50 us, 1%% of request)')
     parser.add_argument('--gain-tolerance', type=float, default=.02,
                         help='Relative analogue gain readback tolerance (default 2 percent)')
+    parser.add_argument('--artist', help='image author (otherwise read local artist.txt)')
+    parser.add_argument('--copyright', help='optional independent copyright notice')
+    parser.add_argument('--legacy-copyright', action='store_true',
+                        help='use Artist as Copyright when no independent notice is supplied')
     return parser.parse_args()
 
 def validate_control_value(info: ControlInfo, value: int, label: str) -> None:
@@ -2014,6 +2022,7 @@ class PiExposure:
     def __init__(self, camera, args):
         self.camera, self.args = camera, args
         self.last_stamp = None
+        self.last_frame_received_at = None
         self.audit = []
         self.on_frame = None
         self.expected_size = None
@@ -2032,6 +2041,7 @@ class PiExposure:
         try:
             frame = np.array(req.make_array('main'), copy=True)
             md = dict(req.get_metadata())
+            received_at = datetime.now().astimezone().isoformat(timespec='microseconds')
         finally:
             req.release()
         if self.expected_size and frame.shape != (self.expected_size[1], self.expected_size[0], 3):
@@ -2040,6 +2050,7 @@ class PiExposure:
         if stamp is None or (self.last_stamp is not None and stamp <= self.last_stamp):
             raise RuntimeError('Missing/non-increasing SensorTimestamp')
         self.last_stamp = stamp
+        self.last_frame_received_at = received_at
         return frame, md
 
     def prepare(self):
@@ -2278,20 +2289,44 @@ def save_results(run_dir, args, result, measurements, metadata, bounds, rules, c
                    measurements=[measurement_record(m) for m in measurements],readbacks=metadata)
     summary.update(exposure_readback(result.selected.control_value,metadata[-1]['metadata']['ExposureTime']))
     summary.update(result_outcome(result))
-    final_metadata = metadata[-1]['metadata']
+    final_record = metadata[-1]
+    if final_record.get('evaluation', result.verification.evaluation) != result.verification.evaluation:
+        raise ValueError('final pixels and exposure readback refer to different evaluations')
+    final_metadata = final_record['metadata']
     summary.update(requested_iso=args.iso,requested_analogue_gain=args.gain,
                    reported_analogue_gain=final_metadata.get('AnalogueGain'),
                    reported_digital_gain=final_metadata.get('DigitalGain'),
                    requested_lens_position=args.lens_position,
                    reported_lens_position=final_metadata.get('LensPosition'))
-    text = json.dumps(summary,indent=2,default=str,allow_nan=False)
-    Path(str(prefix)+'-summary.json').write_text(text+'\n')
-    Path(str(prefix)+'.log').write_text(f'EXP {VERSION}\n'+outcome_text(result)+'\n'+text+'\n')
     frame = result.verification.frame
     roi = extract_roi(frame,bounds)
+    properties = context.get('camera_properties', {})
+    identity = {'model': properties.get('Model'), 'manufacturer': properties.get('Manufacturer')}
+    photo = capture_metadata(software=f'{PROGRAM_NAME} {VERSION}', camera=identity,
+                             acquired_at=final_record.get('frame_received_at'), actual=final_metadata,
+                             session_id=run_dir.name, number=result.verification.evaluation,
+                             white_balance_mode='manual')
+    artist, copyright = resolve_attribution(args.artist, args.copyright,
+                                            legacy_copyright=args.legacy_copyright)
+    images = {}
     for suffix,image in (('-img.png',frame),('-roi.png',roi)):
-        if not cv2.imwrite(str(prefix)+suffix,image):
-            raise OSError('PNG write failed: '+suffix)
+        path = Path(str(prefix)+suffix)
+        payload = encode_image(image, 'png', 90, artist, metadata=photo, copyright=copyright)
+        atomic_bytes(path, payload)
+        images[path.name] = hashlib.sha256(payload).hexdigest()
+    summary['image_sha256'] = images
+
+    local_log = json.dumps(summary,indent=2,default=str,allow_nan=False)
+    Path(str(prefix)+'.log').write_text(f'EXP {VERSION}\n'+outcome_text(result)+'\n'+local_log+'\n')
+    portable_settings = {key: value for key, value in vars(args).items()
+                         if key not in ('device', 'roi_file')}
+    portable_settings['output_dir'] = '.'
+    portable_context = dict(context, camera_properties=public_camera_identity(identity),
+                            seed_metadata=portable_request_metadata(context.get('seed_metadata')))
+    summary.update(settings=portable_settings, context=portable_context,
+                   readbacks=[dict(row, metadata=portable_request_metadata(row['metadata'])) for row in metadata])
+    text = json.dumps(summary,indent=2,default=str,allow_nan=False)
+    Path(str(prefix)+'-summary.json').write_text(text+'\n')
     if not args.no_figures:
         save_iteration_figure(Path(str(prefix)+'-iter.png'),measurements,result.selected,args.show)
         save_rgb_figure(Path(str(prefix)+'-rgb.png'),measurements,args.target,args.show)
@@ -2322,7 +2357,7 @@ def main():
         if roi_file:
             roi,mapping = roi_from_json(roi_file,*size,args.roi_relative)
             x0,y0,x1,y1 = roi.rect(*size); bounds=(x0,y0,x1-x0,y1-y0)
-            description = f'{roi_file}: {mapping}'
+            description = f'ROI file, {mapping}'
         else:
             bounds = centered_roi_bounds(*size,*(size if maximum else (rw,rh)))
         if args.preview:
@@ -2342,6 +2377,7 @@ def main():
             measurements.append(m)
             check = exposure_readback(control,md['ExposureTime'])
             metadata.append(dict(evaluation=m.evaluation,phase=phase,metadata=md,
+                                 frame_received_at=backend.last_frame_received_at,
                                  readback_progress=m.readback,requested_iso=args.iso,
                                  requested_analogue_gain=backend.gain,
                                  requested_lens_position=args.lens_position,**check))
@@ -2365,8 +2401,11 @@ def main():
                        seed_control_us=seed,seed_metadata=backend.seed_metadata,
                        exposure_limits=asdict(backend.info),analogue_gain=backend.gain,
                        colour_gains=backend.colour,roi=description)
-        # Save all request readbacks, including rejected and fence frames.
-        (run_dir/(args.prefix+'-readbacks.jsonl')).write_text(''.join(json.dumps(row,default=str)+'\n' for row in backend.audit))
+        # Save sensor readbacks from all requests, including rejected and fence frames.
+        with (run_dir/(args.prefix+'-readbacks.jsonl')).open('w', encoding='utf-8') as readbacks:
+            for row in backend.audit:
+                record = dict(row, metadata=portable_request_metadata(row['metadata']))
+                readbacks.write(json.dumps(record, default=str) + '\n')
         save_results(run_dir,args,result,measurements,metadata,bounds,rules,context)
         print(f'Output: {run_dir}')
         if result.status != 'OK': print('WARNING: '+result.status)

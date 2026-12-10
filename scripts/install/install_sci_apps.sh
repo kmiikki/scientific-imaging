@@ -7,6 +7,7 @@ profile="$here/../config/cam-imgcheck.json"
 target=/opt/sci
 source_dir=
 approval=
+shared_files=()
 mode=install
 usage() {
     echo "Usage: $0 [--source SCIENTIFIC_IMAGING] [--target ABSOLUTE_PREFIX] [--profile JSON]"
@@ -18,6 +19,7 @@ while (($#)); do
         --target) target=$2; shift 2 ;;
         --profile) profile=$2; shift 2 ;;
         --approve) approval=$2; shift 2 ;;
+        --shared-files) shared_files=(--shared-files "$2"); shift 2 ;;
         --plan|--verify|--remove-plan|--remove)
             [[ $mode == install ]] || { usage >&2; exit 2; }
             mode=${1#--}; shift ;;
@@ -121,7 +123,7 @@ for path in "$target" "$target/bin" "$target/bin-rpi" "$target/lib"; do
     if [[ ! -d $path ]]; then mkdir -m 755 -- "$path"; made+=("$path"); fi
 done
 stage=$(mktemp -d -- "$target/lib/.install-$name.XXXXXXXX")
-payload stage "$stage/$release" "$stage/shebang.json"
+payload stage "$stage/$release" "$stage/shebang.json" "${shared_files[@]}"
 tool=(/usr/bin/python3 -IB "$here/../tools/set-python-shebang.py" --manifest "$stage/shebang.json" --target "$stage/$release")
 "${tool[@]}" --apply --non-interactive --approved-profile "$name"
 payload verify "$stage/$release"

@@ -1,5 +1,22 @@
 # Scientific Imaging changelog
 
+## 1.2.2
+
+- Raspberry Pi Timelapse 1.0.2 adjusts the preview FPS limit with `[` and `]`
+  using the same continuously configured camera session and capture schedule.
+  The terminal shows an aligned capture table, actual counts and capture-to-save duration.
+- Supported still-image paths embed exposure and other measured camera
+  readbacks when the API supplies them, with optional Artist and Copyright.
+  Timelapse and still-capture records use portable dataset references.
+- Installer 1.2.2 adds repository-root install, update, diagnostics and removal
+  commands. Each provides operation selection, read-only plans and elapsed time.
+  Managed Python deployments verify unchanged applications in one process and
+  share verified identical resources on supported filesystems.
+- `reslog.py`, the timelapse verifier and physical camera lifecycle checks are
+  available from the source checkout. [Verification results](docs/testing/RELEASE_1_2_2.md)
+- USB VRECORDER Light Edition 0.1.1 leaves container stream tags out of its
+  read-only verification sink, avoiding an FFmpeg 9.1 metadata warning.
+
 ## 1.2.1 · Phase 2 · PENDING ACCEPTANCE
 
 - Raspberry Pi Timelapse 1.0.1 updates the live view during start confirmation.

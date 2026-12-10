@@ -1,12 +1,9 @@
-"""Application-only front end to the existing rpi-images payload installer.
-
-The optional Pi native preview provisions its build dependencies. Each
-command is a symlink to a versioned original script with a fixed shebang.
-"""
+"""Install and maintain Scientific Imaging applications."""
 import argparse
 import codecs
 import fcntl
 from contextlib import ExitStack, contextmanager
+from functools import cache
 import hashlib
 import importlib.util
 import json
@@ -32,7 +29,8 @@ spec = importlib.util.spec_from_file_location('preview_deps', HERE/'preview_deps
 preview_deps = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(preview_deps)
 MANAGER = 'scientific-imaging-apps-v1'
-INSTALLER_VERSION = "1.2.1"
+SUITE_VERSION = "1.2.2"
+INSTALLER_VERSION = "1.2.2"
 RETIRED_COMMANDS = frozenset({
     "aspectrum.py",
     "datamerge.py",
@@ -172,6 +170,8 @@ class OperationWork:
         self.directory = None
         self.files = None
         self.imports = {}
+        self.verified_files = {}
+        self.shared = {}
 
     def scratch(self):
         if self.directory is None:
@@ -181,22 +181,59 @@ class OperationWork:
 
     def source(self):
         if self.files is None:
-            progress('Preparing the common Python payload and checksums.')
+            progress('Checking source files.')
             self.files = snapshot_payload(self.scratch()/'payload')
         return self.scratch(), self.files
 
-    def import_report(self, profile, work):
+    def verified_dependencies(self, profile):
         key = profile['environment'], profile['interpreter']
         if key not in self.imports:
-            return
+            return None
         stamp, checks = self.imports[key]
         if not stamp or checks[key[1]][0] != 'available':
+            return None
+        try:
+            if stamp != payload.interpreter_stamp(key[1]):
+                return None
+        except OSError:
+            return None
+        return dict(environment=key[0], exe=key[1], stamp=stamp,
+                    imported=[name for name, result in checks.items() if result[0]=='available'])
+
+    def import_report(self, profile, work):
+        data = self.verified_dependencies(profile)
+        if data is None:
             return
         fd = os.open(work/'verified-imports.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, 'w') as report:
-            json.dump(dict(environment=key[0], exe=key[1], stamp=stamp,
-                           imported=[name for name, result in checks.items() if result[0]=='available']),
-                      report)
+            json.dump(data,report)
+
+    def remember_files(self, target, profile):
+        if profile.get('kind') == 'native' or profile['name'] == 'cam-imgcheck':
+            return
+        release = release_path(target,profile)
+        private = {*profile.get('native_executables', []), profile['entry']}
+        self.shared.update((digest, release/name) for name, digest in profile['files'].items()
+                           if name not in private)
+
+    def shared_manifest(self, profile, work, target):
+        if not self.shared:
+            for name in owned_names(target):
+                if name in (profile['name'], 'cam-preview', 'cam-imgcheck'):
+                    continue
+                try:
+                    existing = owned(target,name)
+                except ERRORS:
+                    # The receipt is only a hint for equivalent files. A
+                    # missing or damaged unselected release cannot block this one.
+                    continue
+                if existing:
+                    self.remember_files(target,existing)
+                    break
+        files = {name: str(self.shared[digest]) for name, digest in profile['files'].items()
+                 if digest in self.shared}
+        if files:
+            (work/'shared-files.json').write_text(json.dumps(files))
 
 
 def science_root(explicit):
@@ -211,10 +248,16 @@ def science_root(explicit):
     raise ValueError('select --science-root from the existing Science installer settings; no default root is invented')
 
 
-def trust(path):
+@cache
+def shebang_policy():
     policy_path = HERE.parent/'tools/set-python-shebang.py'
     s = importlib.util.spec_from_file_location('trust_policy', policy_path)
     policy = importlib.util.module_from_spec(s);s.loader.exec_module(policy)
+    return policy
+
+
+def trust(path):
+    policy = shebang_policy()
     try:
         with policy.directory(path, True):
             pass
@@ -432,6 +475,9 @@ def engine(profile, source, target, action, work):
     elif action=='plan':args+=['--plan']
     elif action=='remove-plan':args+=['--remove-plan']
     else:args+=['--approve',profile['name']]
+    shared = work/'shared-files.json'
+    if action == 'install' and shared.is_file():
+        args+=['--shared-files',str(shared)]
     env=dict(os.environ)
     cache = work/'probe-cache'
     cache.mkdir(exist_ok=True)
@@ -528,9 +574,12 @@ def available_catalog(entries):
 
 
 def selection(a, entries, platform):
-    if a.all and a.action != 'install':
+    if (a.all or a.category) and a.action != 'install':
         names = owned_names(a.target)
-        if platform == 'rpi' and a.action == 'diagnose' and 'cam-preview' in entries and 'cam-preview' not in names:
+        if a.category:
+            names = [name for name in names if entries.get(name, {}).get('category') == a.category]
+        if (platform == 'rpi' and a.action == 'diagnose' and a.category in (None, 'camera')
+                and 'cam-preview' in entries and 'cam-preview' not in names):
             names.append('cam-preview')
     elif a.app:
         names = a.app
@@ -550,58 +599,81 @@ def selection(a, entries, platform):
     return chosen, excluded
 
 
+def list_applications(items, installed, platform, *, numbered=False):
+    for index, (name, entry) in enumerate(items, 1):
+        labels = []
+        if name in installed:
+            labels.append('installed')
+        elif supported(entry, platform):
+            labels.append('available')
+        if not supported(entry, platform):
+            labels.append('unsupported on this host')
+        prefix = f'{index:2}. ' if numbered else ''
+        title = entry.get('title', name)
+        description = entry.get('description')
+        details = f' | {description}' if description else ''
+        print(f'{prefix}{title} [{", ".join(labels)}] ({name}){details}')
+
+
 def prompt(a, entries, platform):
-    print('SCIENTIFIC IMAGING INSTALLER')
-    print(f'{PLATFORMS[platform]} | prefix {a.target}')
-    if platform == 'rpi':
-        print('Scientific Python /opt/lab314 | Hardware Python /opt/rpi')
-    else:
-        try:
-            print('Scientific Python '+str(science_root(a.science_root)/'envs/science'))
-        except ValueError as exc:
-            print('Scientific Python: '+str(exc))
-    existing = owned_names(a.target)
-    if existing:
-        print('Managed applications: '+', '.join(existing))
-    print('1. Install standard applications (recommended)')
-    categories = list(CATEGORIES)
-    for index, category in enumerate(categories, 2):
-        print(f'{index}. {CATEGORIES[category]}')
-    individual = len(categories)+2
-    print(f'{individual}. Select individual applications')
-    if platform == 'rpi':
-        print(f'{individual+1}. Install standard applications and build native cam-preview')
-    print('0. Exit')
+    installed = owned_names(a.target)
+    maintenance = a.action != 'install'
+    applications = {**entries, **{name: {'title': name, 'platforms': [platform]}
+                                   for name in installed if name not in entries}}
+    selectable = list(applications.items())
+    if maintenance:
+        selectable = [(name, entry) for name, entry in selectable
+                      if name in installed or (a.action == 'diagnose' and name == 'cam-preview' and platform == 'rpi')]
+    can_add_native = (not maintenance and platform == 'rpi' and 'cam-preview' in entries
+                      and not getattr(a, 'no_cam_preview', False))
+    available = sum(supported(entry, platform) for entry in entries.values())
+    print(f'Scientific Imaging {SUITE_VERSION} | Installer {INSTALLER_VERSION}')
+    print(f'{PLATFORMS[platform]} | {a.target}')
+    print(f'{available} available on this platform | {len(installed)} installed')
     while True:
+        print(f'\n{a.action.capitalize()}')
+        print(f'1. {a.action.capitalize()} all installed applications' if maintenance
+              else '1. Install standard applications (recommended)')
+        print('2. Select a category')
+        print('3. Select individual applications')
+        print('4. List applications and installation status')
+        if can_add_native:
+            print('5. Install standard applications and build native cam-preview')
+        print('0. Exit')
         choice = input('Selection [1]: ').strip() or '1'
         if choice == '0':
             return False
-        if platform == 'rpi' and choice == str(individual+1):
+        if choice == '5' and can_add_native:
             a.all = True
             a.with_cam_preview = True
             return True
         if choice == '1':
             a.all = True
             return True
-        if choice.isdecimal() and 2 <= int(choice) < individual:
-            a.category = categories[int(choice)-2]
-            return True
-        if choice == str(individual):
-            items = list(entries.items())
-            for index, (name, entry) in enumerate(items, 1):
-                labels = []
-                if name in existing:
-                    labels.append('installed')
-                if not supported(entry,platform):
-                    labels.append('unsupported on this host')
-                label = ' ['+', '.join(labels)+']' if labels else ''
-                print(f'{index:2}. {entry.get("title",name)}{label} | {entry.get("description","")}')
-            values = input('Application numbers, separated by spaces (0 cancels): ').split()
-            if not values or values == ['0']:
-                return False
-            if all(value.isdecimal() and 1 <= int(value) <= len(items) for value in values):
-                a.app = list(dict.fromkeys(items[int(value)-1][0] for value in values))
+        if choice == '2':
+            categories = list(CATEGORIES.items())
+            for index, (_, label) in enumerate(categories, 1):
+                print(f'{index}. {label}')
+            value = input('Category number (0 returns): ').strip()
+            if not value or value == '0':
+                continue
+            if value.isascii() and value.isdecimal() and 1 <= int(value) <= len(categories):
+                a.category = categories[int(value)-1][0]
                 return True
+        elif choice == '3':
+            if not selectable:
+                print('No managed applications available for this operation.')
+                continue
+            list_applications(selectable, installed, platform, numbered=True)
+            values = input('Application numbers, separated by spaces (0 returns): ').split()
+            if not values or values == ['0']:
+                continue
+            if all(value.isascii() and value.isdecimal() and 1 <= int(value) <= len(selectable) for value in values):
+                a.app = list(dict.fromkeys(selectable[int(value)-1][0] for value in values))
+                return True
+        elif choice == '4':
+            list_applications(applications.items(), installed, platform)
+            continue
         print('Invalid selection.')
 
 
@@ -611,12 +683,13 @@ def parse_args():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--app', action='append', default=[], metavar='NAME')
     scope.add_argument('--all', action='store_true', help='install standard compatible apps, or select managed apps for maintenance')
-    scope.add_argument('--category', choices=CATEGORIES, help='install a group of apps')
+    scope.add_argument('--category', choices=CATEGORIES, help='select a category of applications')
     parser.add_argument('--target', type=Path, default=Path('/opt/sci'))
     parser.add_argument('--science-root', type=Path)
     parser.add_argument('--version', action='version', version='SPi application installer '+INSTALLER_VERSION)
     parser.add_argument('--plan', '--dry-run', action='store_true')
     parser.add_argument('--json', action='store_true', help='emit schema 1 catalog or plan')
+    parser.add_argument('--verbose', action='store_true', help='show per-application progress and details')
     preview = parser.add_mutually_exclusive_group()
     preview.add_argument('--with-cam-preview', action='store_true', help='include the optional native Pi preview with --all or --category camera')
     preview.add_argument('--no-cam-preview', action='store_true', help='omit the native Pi preview during installation')
@@ -639,12 +712,14 @@ def parse_args():
         return parser, args
     if args.json and not args.plan:
         parser.error('--json requires --plan for lifecycle operations')
-    if (args.category or args.no_cam_preview) and args.action != 'install':
-        parser.error('--category and --no-cam-preview are installation options')
+    if args.no_cam_preview and args.action != 'install':
+        parser.error('--no-cam-preview is an installation option')
     if args.approve_all and not (args.action == 'remove' and args.all):
         parser.error('--approve-all requires remove --all')
     if args.action == 'remove' and args.all and not (args.plan or args.approve_all):
         parser.error('review --all --plan, then supply --all --approve-all for bulk removal')
+    if args.action == 'remove' and args.category and not args.plan:
+        parser.error('review the category plan, then select explicit --app names or use the interactive removal menu')
     if args.repair and not (args.action == 'install' and len(args.app) == 1 and not args.no_cam_preview):
         parser.error('--repair requires install --app NAME')
     if len(args.app) != len(set(args.app)):
@@ -670,7 +745,8 @@ def dependencies(entry, exe, environment, cache, *, build=True, reason='', opera
             if exe not in known or remaining:
                 scope = ', '.join(remaining) if remaining else 'interpreter'
                 progress(f'Checking {environment} Python ({scope}).')
-                with tempfile.TemporaryDirectory(prefix='sci-probe-', dir=work_directory()) as temp:
+                parent = operation.scratch() if operation else work_directory()
+                with tempfile.TemporaryDirectory(prefix='sci-probe-', dir=parent) as temp:
                     result = payload.python_checks(environment, exe, remaining, Path(temp))
                 if result[0][1] == 'available':
                     known.update((name, (status, value)) for name, status, value in result)
@@ -724,10 +800,21 @@ def describe(target, profile, entry, platform, root):
                 native_build=build_requirements(entry), source_version=entry.get('version'))
 
 
-def display(report):
-    print(f"\n{report['platform_label']} | {report['action']} | {report['scope']} | {report['target']}")
-    print(f"Catalog: {report['catalog_count']} | Selected: {report['selected_count']}")
+def elapsed(seconds):
+    milliseconds = round(seconds * 1000)
+    minutes, milliseconds = divmod(milliseconds, 60_000)
+    hours, minutes = divmod(minutes, 60)
+    return f'{hours:02}:{minutes:02}:{milliseconds // 1000:02}.{milliseconds % 1000:03}'
+
+
+def display(report, *, verbose=False):
+    operation = f"{report['action'].capitalize()} plan" if report['plan'] else report['action'].capitalize()
+    detailed = verbose or report['action'] == 'diagnose' or report['plan']
+    print(f"\n{operation} | {report['platform_label']} | {report['target']}")
+    print(f"Selected: {report['selected_count']}")
     for row in report['applications']:
+        if not detailed and report['scope'] != 'individual' and row['status'] == 'KEEP':
+            continue
         reason = row.get('reason','')
         print(f"{row['status']:<20} {row['name']}" + (f" | {reason}" if reason else ''))
         if row.get('source_version') and row['name'] == 'cam-preview':
@@ -739,7 +826,7 @@ def display(report):
                 print('  APT index refresh required to resolve: '+', '.join(provisioning['requested']))
             else:
                 print('  System packages to add: '+(', '.join(provisioning['install']) or 'none'))
-        if 'command' in row:
+        if 'command' in row and detailed:
             present = f"installed {row['installed_version']}" if row['managed'] else 'no managed record'
             print(f"  {row['interpreter'] or row['environment']} | {row['command']} | {present}")
             if report['action'] == 'diagnose':
@@ -758,27 +845,31 @@ def display(report):
     if report.get('known_payload_bytes') is not None:
         print(f"Selected Python payloads: approximately {report['known_payload_bytes']/1024**2:.1f} MiB before filesystem overhead and native binaries")
     print('Result: '+report['result'])
-    print('  '+', '.join(f'{key}: {value}' for key,value in report['counts'].items()))
+    if report['counts']:
+        print('  '+', '.join(f'{key}: {value}' for key,value in report['counts'].items()))
     if report['native_build_failures']:
         print(f"Native build failures: {report['native_build_failures']}")
-    if report['pending_hardware']:
-        print(f"PENDING HARDWARE ACCEPTANCE: {report['pending_hardware']} selected camera components")
+    print('Elapsed time: '+elapsed(report['elapsed_seconds']))
 
 
 def run(a, entries, platform, *, plan):
+    started = time.monotonic()
     with ExitStack() as resources:
-        return run_selection(a, entries, platform, plan, OperationWork(resources))
+        report, result = run_selection(a, entries, platform, plan, OperationWork(resources))
+    report['elapsed_seconds'] = time.monotonic() - started
+    return report, result
 
 
 def run_selection(a, entries, platform, plan, operation):
     a.plan = plan
-    progress('Preparing the installation plan.' if plan else f'Preparing to {a.action} selected applications.')
+    progress(f'Preparing {a.action} plan.' if plan else f'Checking selected applications for {a.action}.')
     names, excluded = selection(a, entries, platform)
     managed = owned_names(a.target)
     if a.all and a.action == "install":
         names.extend(sorted(RETIRED_COMMANDS.intersection(managed)))
     scope = ('all compatible' if a.action == 'install' else 'all managed') if a.all else a.category or 'individual'
-    report = dict(schema=1, installer_version=INSTALLER_VERSION, action=a.action, plan=plan, platform=platform,
+    report = dict(schema=1, suite_version=SUITE_VERSION, installer_version=INSTALLER_VERSION,
+                  action=a.action, plan=plan, platform=platform,
                   platform_label=PLATFORMS[platform], target=str(a.target), scope=scope,
                   catalog_count=len(entries), selected_count=len(names), applications=[],
                   managed_at_start=managed, known_payload_bytes=None)
@@ -802,11 +893,13 @@ def run_selection(a, entries, platform, plan, operation):
     report['known_payload_bytes'] = sizes
     rows = report['applications']
     cache = {}
+    last_progress = time.monotonic()
     for index, name in enumerate(names,1):
-        if plan or a.action == 'diagnose':
-            progress(f'[{index}/{len(names)}] {"plan" if plan else "diagnose"} {name}')
-        else:
-            print(f'[{index}/{len(names)}] {a.action} {name}',flush=True)
+        if getattr(a,'verbose',False):
+            progress(f'[{index}/{len(names)}] {name}')
+        elif index > 1 and time.monotonic() - last_progress >= 2:
+            progress(f'Processed {index - 1} of {len(names)} applications.')
+            last_progress = time.monotonic()
         row = dict(name=name, selected=True)
         rows.append(row)
         try:
@@ -842,8 +935,6 @@ def run_selection(a, entries, platform, plan, operation):
             row['installed_version'] = old['version'] if old else None
             if name == 'cam-preview' and old and old.get('application_version'):
                 row['installed_application_version'] = old['application_version']
-            if entry.get('hardware') and not (a.action in ('remove','diagnose') and not old):
-                row['hardware_acceptance'] = 'PENDING HARDWARE ACCEPTANCE'
             if entry.get('native') and platform == 'rpi' and a.action in ('install','update') and not a.repair:
                 if not old and os.path.lexists(a.target/'bin-rpi/cam-preview') and not native_journal(a.target).exists():
                     raise ValueError('unowned preview binary exists; it will not be replaced')
@@ -884,6 +975,9 @@ def run_selection(a, entries, platform, plan, operation):
                     row.update(managed=True,installed_version=current['version'])
                     if name == 'cam-preview' and current.get('application_version'):
                         row['installed_application_version'] = current['application_version']
+                    operation.remember_files(a.target,current)
+            elif result == 'KEEP' and old:
+                operation.remember_files(a.target,old)
             row.update(status=result or 'PASS')
         except ERRORS as exc:
             reason = str(exc).strip()
@@ -902,7 +996,6 @@ def run_selection(a, entries, platform, plan, operation):
     report['counts'] = {status: sum(row['status'] == status for row in rows)
                         for status in sorted({row['status'] for row in rows})}
     report['native_build_failures'] = sum(bool(row.get('native_build_failure')) for row in rows)
-    report['pending_hardware'] = sum(bool(row.get('hardware_acceptance')) for row in rows)
     failures = sum(row['status'] in ('FAIL','REBUILD REQUIRED','MISSING DEPENDENCY') or bool(row.get('requested')) for row in rows)
     successes = sum(row['status'] not in ('FAIL','REBUILD REQUIRED','MISSING DEPENDENCY','UNSUPPORTED','SKIPPED') for row in rows)
     result = 0 if not failures else 2 if successes else 1
@@ -911,6 +1004,7 @@ def run_selection(a, entries, platform, plan, operation):
 
 
 def main():
+    started = time.monotonic()
     os.umask(0o022)
     parser, a = parse_args()
     entries = catalog()
@@ -926,12 +1020,14 @@ def main():
         if platform != 'rpi':
             parser.error('cam-preview build dependencies are managed only on Raspberry Pi OS')
         result = preview_deps.cleanup(plan=a.plan, approved=a.approve_remove_build_deps)
+        result['elapsed_seconds'] = time.monotonic() - started
         if a.json:
             print(json.dumps(result, indent=2))
         else:
             print('Build packages selected for removal: '+(', '.join(result['remove']) or 'none'))
             for name, reason in result['retain'].items():
                 print(f'Keeping {name}: {reason}')
+            print('Elapsed time: '+elapsed(result['elapsed_seconds']))
         return 0
     if a.with_cam_preview and platform != 'rpi':
         parser.error('--with-cam-preview requires Raspberry Pi OS')
@@ -942,23 +1038,33 @@ def main():
     if unknown:
         parser.error('unknown application: '+', '.join(sorted(unknown)))
     if not (a.app or a.all or a.category):
-        if a.action != 'install' or a.json or not (sys.stdin.isatty() and sys.stdout.isatty()):
-            parser.error('select --all, --category or --app NAME; argumentless install requires a terminal')
+        if a.json or not (sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.error(f'select --all, --category or --app NAME; argumentless {a.action} requires a terminal')
         try:
-            if not prompt(a,entries,platform):
-                return 0
-            only_plan = a.plan
-            if not only_plan:
-                require_write_access(a.target)
-            report, result = run(a,entries,platform,plan=True)
-            display(report)
-            if only_plan:
-                return result
-            if result == 1 or input('Apply this installation plan? [y/N] ').strip().lower() not in ('y','yes'):
-                return result if result == 1 else 0
-            a.plan = False
+            while True:
+                choice = argparse.Namespace(**vars(a))
+                if not prompt(choice,entries,platform):
+                    return 0
+                if a.action == 'diagnose' and not a.plan:
+                    a = choice
+                    started = time.monotonic()
+                    break
+                report, result = run(choice,entries,platform,plan=True)
+                display(report,verbose=a.verbose)
+                if a.plan or result == 1 or not report['selected_count']:
+                    return result
+                operation = {'install': 'installation', 'update': 'update', 'remove': 'removal'}[a.action]
+                answer = input(f'Apply this {operation} plan? [y/N, r returns] ').strip().lower()
+                if answer == 'r':
+                    continue
+                if answer not in ('y','yes'):
+                    return 0
+                choice.plan = False
+                a = choice
+                started = time.monotonic()
+                break
         except (EOFError,KeyboardInterrupt):
-            print('Installation cancelled.')
+            print(f'{a.action.capitalize()} cancelled.')
             return 0
     plan = a.plan
     write = not plan and a.action != 'diagnose' and (a.action == 'install' or bool(owned_names(a.target)))
@@ -966,10 +1072,11 @@ def main():
         require_write_access(a.target)
     with manager_lock(a.target, write):
         report, result = run(a,entries,platform,plan=plan)
+    report['elapsed_seconds'] = time.monotonic() - started
     if a.json:
         print(json.dumps(report, indent=2))
     else:
-        display(report)
+        display(report,verbose=a.verbose)
     return result
 
 
@@ -1012,9 +1119,33 @@ def repair_link(target, profile, plan):
     return 'REPAIRED'
 
 
+def check_python(target, profile, work, operation, *, checks=False):
+    # The lower-level installer serializes publication on this same directory.
+    fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_SH)
+        command, _ = check_command(target,profile)
+        runtime = release_path(target,profile)
+        if runtime.stat().st_uid != target.stat().st_uid:
+            raise ValueError('payload ownership differs from the installation prefix')
+        verified = operation.verified_files if operation else None
+        if checks:
+            imports = operation.verified_dependencies(profile) if operation else None
+            imported = bool(imports and set(profile['dependencies']).issubset(imports['imported']))
+            cache_path = work/'probe-cache'
+            cache_path.mkdir(exist_ok=True)
+            payload.verify(profile,runtime,command,verified=verified,verified_imports=imported,
+                           cache=cache_path,capture=True)
+        else:
+            payload.validate(profile,runtime,installed=True,verified=verified)
+    finally:
+        os.close(fd)
+
+
 def python_component(a, name, entries, platform, root, *, verify_runtime=True, operation=None):
     old = owned(a.target,name)
-    with tempfile.TemporaryDirectory(prefix='sci-apps-',dir=work_directory()) as tmp:
+    parent = operation.scratch() if operation else work_directory()
+    with tempfile.TemporaryDirectory(prefix='sci-apps-',dir=parent) as tmp:
         work = Path(tmp)
         if a.action in ('diagnose','remove'):
             if old is None:
@@ -1023,16 +1154,9 @@ def python_component(a, name, entries, platform, root, *, verify_runtime=True, o
                     engine(pilot,ROOT,a.target,'verify',work)
                     return 'SKIPPED'
                 raise ValueError('not managed by this installer: '+name)
-            check_command(a.target,old)
-            if release_path(a.target,old).stat().st_uid != a.target.stat().st_uid:
-                raise ValueError('payload ownership differs from the installation prefix')
-            mode = 'verify' if a.action == 'diagnose' and verify_runtime else 'remove-plan'
+            check_python(a.target,old,work,operation,checks=a.action == 'diagnose' and verify_runtime)
             if a.action == 'remove' and not a.plan:
-                mode = 'remove'
-            if operation is not None:
-                operation.import_report(old, work)
-            engine(old,ROOT,a.target,mode,work)
-            if a.action == 'remove' and not a.plan:
+                engine(old,ROOT,a.target,'remove',work)
                 statefile(a.target,name).unlink()
                 return 'REMOVED'
             return 'PASS' if a.action == 'diagnose' else 'READY'
@@ -1040,22 +1164,16 @@ def python_component(a, name, entries, platform, root, *, verify_runtime=True, o
             raise ValueError('unmanaged command already exists: '+str(a.target/'bin'/name))
         if name == 'vrecorder-usb.py' and a.plan:
             if old:
-                check_command(a.target,old)
-                engine(old,ROOT,a.target,'remove-plan',work)
+                check_python(a.target,old,work,operation)
             return 'READY'
         new, source = (build(name, entries[name], platform, root, work, operation=operation)
                        if operation is not None else build(name, entries[name], platform, root, work))
         payload.validate_profile(new)
-        if operation is not None:
-            operation.import_report(new, work)
         if old is not None:
-            check_command(a.target,old)
-            if release_path(a.target,old).stat().st_uid != a.target.stat().st_uid:
-                raise ValueError('payload ownership differs from the installation prefix')
             if old == new:
-                engine(old,ROOT,a.target,'verify',work)
+                check_python(a.target,old,work,operation,checks=True)
                 return 'KEEP'
-            engine(old,ROOT,a.target,'remove-plan',work)
+            check_python(a.target,old,work,operation)
             if a.action != 'update':
                 raise ValueError('different installed release; use update')
             payload.validate(new,source/new['source'])
@@ -1065,10 +1183,18 @@ def python_component(a, name, entries, platform, root, *, verify_runtime=True, o
         else:
             command = a.target/new['category']/name
             if os.path.lexists(command) or os.path.lexists(release_path(a.target, new)):
+                if operation:
+                    operation.import_report(new, work)
                 engine(new,source,a.target,'plan',work)
                 return 'SKIPPED'
         if a.plan:
             return 'READY'
+        if operation:
+            operation.import_report(new, work)
+            if name != 'cam-imgcheck':
+                operation.shared_manifest(new,work,a.target)
+        if getattr(a,'verbose',False) or getattr(a,'app',[]):
+            progress(f'Deploying {name}.')
         backup = work/'rollback'
         backup.mkdir()
         if old:
@@ -1575,6 +1701,10 @@ def native_component(a, platform):
 
 
 if __name__=='__main__':
-    try:sys.exit(main())
+    started = time.monotonic()
+    try:
+        sys.exit(main())
     except (ValueError,OSError,subprocess.SubprocessError) as exc:
-        sys.exit('ERROR: '+str(exc))
+        progress('ERROR: '+str(exc))
+        progress('Elapsed time: '+elapsed(time.monotonic() - started))
+        sys.exit(1)

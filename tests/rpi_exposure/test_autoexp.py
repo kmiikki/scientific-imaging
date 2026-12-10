@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+from PIL import Image
 import sys
 import tempfile
 import textwrap
@@ -65,8 +66,8 @@ class Regression(unittest.TestCase):
         self.assertTrue(np.array_equal(frame,original))
         self.assertFalse(np.shares_memory(frame,displayed))
 
-    def test_pinned_source(self):
-        self.assertEqual(hashlib.sha256(source.encode()).hexdigest(),'a405214ccaea1894a399bdcdf0fa9b48272e28e52dfb2337043429c763f23f5d')
+    def test_pinned_search_oracle(self):
+        self.assertEqual(hashlib.sha256(source[start:end].encode()).hexdigest(),'3931b93197822e25a70fbec6ce3a6bd536ccad51499dd8aad334521710fc5b31')
     def test_usb_search_oracle(self):
         for target in ('30','127.5','220','max'):
             for flags in ([],['--high','180'],['--low','40'],['--ignore-low','--ignore-high'],['--high-r','120','--ignore-high-b']):
@@ -146,6 +147,31 @@ class Regression(unittest.TestCase):
             with (path/'autoexp-data.csv').open() as f:records=list(csv.DictReader(f))
             self.assertEqual(len(records),len(rows))
             self.assertTrue((path/'autoexp-hist.png').exists())
+            for name in ('autoexp-img.png', 'autoexp-roi.png'):
+                image = path / name
+                self.assertEqual(data['image_sha256'][name], hashlib.sha256(image.read_bytes()).hexdigest())
+                with Image.open(image) as saved:
+                    exposure = saved.getexif().get_ifd(34665)[33434]
+                    self.assertAlmostEqual(float(exposure), (r.selected.control_value - 3) / 1_000_000)
+
+    def test_usb_result_omits_unsynchronized_exposure(self):
+        frame = np.full((20, 20, 3), (10, 20, 30), dtype=np.uint8)
+        roi = frame[:12, :9]
+        with tempfile.TemporaryDirectory() as td, patch.object(sys, 'argv', [
+                'autoexp-usb', '--device', '/nonexistent/fixture', '--artist', 'Tester']):
+            directory = Path(td)
+            result_args = u.parse_args()
+            from types import SimpleNamespace
+            sample = SimpleNamespace(frame_received_at='2026-12-10T12:23:34.012345+02:00', evaluation=4)
+            u.save_result_images(directory / 'frame.png', directory / 'roi.png', frame, roi, result_args, sample)
+            for name, pixels in (('frame.png', frame), ('roi.png', roi)):
+                with Image.open(directory / name) as image:
+                    self.assertEqual(image.info['Author'], 'Tester')
+                    exif = image.getexif().get_ifd(34665)
+                    self.assertEqual((exif[40962], exif[40963]), image.size)
+                    self.assertEqual(exif[36867], '2026:12:10 12:23:34')
+                    self.assertNotIn(33434, exif)
+                    np.testing.assert_array_equal(np.array(image), pixels[:, :, ::-1])
 
 class FakeRequest:
     def __init__(self,md):self.md=md;self.released=False

@@ -12,6 +12,12 @@ import uuid
 
 from capture_common.files import atomic_bytes, json_bytes
 from camera_shared.camera_session import encode_image
+from camera_shared.dataset_metadata import (
+    portable_config_sources, portable_request_metadata, portable_roi,
+)
+from camera_shared.image_metadata import capture_metadata, public_camera_identity
+
+SCHEMA_VERSION = '1.1'
 
 IMAGE_COLUMNS = ['ts_iso', 'timestamp', 'time', 'cycle', 'timing_id', 'number',
                  'filename', 'scheduled_s', 'frame_received_s', 'interval_s',
@@ -45,9 +51,12 @@ def preflight(directory, output, force=False):
 
 
 class SessionStore:
-    def __init__(self, base, output, settings, camera, cap, sources, requested_iso, *, force=False):
+    def __init__(self, base, output, settings, camera, cap, sources, requested_iso, *,
+                 force=False, software_version=None):
         self.output = deepcopy(output)
         self.force = force
+        self.camera_identity = public_camera_identity(camera)
+        self.software = 'tlcam-rpi.py' + (f' {software_version}' if software_version else '')
         self.files = {}
         self.first = False
         self.count = 0
@@ -79,18 +88,25 @@ class SessionStore:
             import fcntl
             fcntl.flock(self.lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             preflight(self.directory, dict(output, datetime_dir=False), force)
+            portable_settings = deepcopy(settings)
+            portable_settings['camera']['selector'] = self.camera_identity
+            portable_settings['roi'] = portable_roi(portable_settings.get('roi'))
+            camera_settings = portable_settings['camera']['settings']
+            if 'roi' in camera_settings:
+                camera_settings['roi'] = portable_roi(camera_settings['roi'])
+            portable_settings.setdefault('output', {})['base_dir'] = '.'
             self.document = {
-                'schema_version': '1.0', 'program': 'tlcam-rpi.py',
-                'settings': deepcopy(settings),
+                'schema_version': SCHEMA_VERSION, 'program': 'tlcam-rpi.py',
+                'settings': portable_settings,
                 'history': {'settings': [{'settings_id': 1, 'time': None,
-                                           'settings': deepcopy(settings['camera']['settings'])}]},
+                                           'settings': deepcopy(camera_settings)}]},
                 'session': {'id': self.session_id, 'state': 'prepared',
                             'created_at': datetime.now().astimezone().isoformat(),
-                            'camera_identity': deepcopy(camera),
+                            'camera_identity': self.camera_identity,
                             'hardware': {'sensor_mode': deepcopy(cap.sensor_mode),
                                          'stream_configuration': deepcopy(cap.actual_configuration)},
-                            'config_sources': [str(p) for p in sources],
-                            'output_directory': str(self.directory),
+                            'config_sources': portable_config_sources(sources, root=self.directory),
+                            'output_directory': '.', 'reference_base': 'session_json_parent',
                             'source': 'rpi', 'requested_iso': requested_iso,
                             'files': {}, 'first_image': None}}
             self._json(replace=False)
@@ -105,8 +121,9 @@ class SessionStore:
             if self.motion_enabled:
                 self.document['history']['detection'] = [dict(detection_settings_id=1,
                     time=None, algorithm='opencv-difference/1', settings=deepcopy(detection))]
-            self.frames = (self.directory / (self.stem + '-frames.jsonl')).open('x', encoding='utf-8')
-            self.document['session']['files']['frames'] = self.frames.name
+            frames_path = self.directory / (self.stem + '-frames.jsonl')
+            self.frames = frames_path.open('x', encoding='utf-8')
+            self.document['session']['files']['frames'] = frames_path.name
             self._json()
         except BaseException:
             self.close()
@@ -142,13 +159,24 @@ class SessionStore:
              timing, attempt, clock, interval, *, basis='application_acquisition_dispatch'):
         """The image and all metadata are from one StillCapture.capture_still call."""
         filename = self.filename(number)
-        raw_metadata = deepcopy(record['frame_metadata'])
-        image = encode_image(pixels, self.output['format'], self.output['jpeg_quality'], self.output['artist'])
+        raw_metadata = portable_request_metadata(record['frame_metadata'])
+        white_balance = record.get('white_balance', {})
+        metadata = capture_metadata(
+            software=self.software, acquired_at=received_at, camera=self.camera_identity,
+            actual=raw_metadata, session_id=self.session_id, number=number, cycle=attempt.cycle,
+            white_balance_mode=white_balance.get('mode') if white_balance.get('verified') else None,
+        )
+        image = encode_image(pixels, self.output['format'], self.output['jpeg_quality'],
+                             self.output['artist'], metadata=metadata,
+                             copyright=self.output.get('copyright', ''))
         atomic_bytes(self.directory / filename, image, replace=self.force)
         elapsed = clock.now()
         latency = timing.image_saved()
         frame = {'number': number, 'filename': filename, 'sha256': hashlib.sha256(image).hexdigest(),
-                 'received_at': received_at, 'metadata': raw_metadata,
+                 'received_at': received_at,
+                 'acquired_at': metadata.acquired_at.isoformat() if metadata.acquired_at else None,
+                 'acquisition_time_basis': metadata.capture_time_basis,
+                 'metadata': raw_metadata,
                  'requested_iso': self.document['session']['requested_iso'],
                  'requested_controls': deepcopy(record['requested_controls']),
                  'reported_exposure_us': raw_metadata.get('ExposureTime'),
@@ -205,7 +233,7 @@ class SessionStore:
         if not self.first:
             self.first = True
             first_path = self.directory / (self.stem + '-first-image.json')
-            atomic_bytes(first_path, json_bytes({'schema_version': '1.0', 'program': 'tlcam-rpi.py',
+            atomic_bytes(first_path, json_bytes({'schema_version': SCHEMA_VERSION, 'program': 'tlcam-rpi.py',
                                                  'capture': row, 'frame': frame,
                                                  'camera': self.document['settings']['camera'],
                                                  'roi': self.document['settings']['roi']}))
@@ -219,11 +247,22 @@ class SessionStore:
         number = self.pair_count + 1
         folder = self.directory / (self.stem + '-motion')
         folder.mkdir(exist_ok=True)
-        names = []
+        names, records = [], {}
         for label in ('before', 'after'):
             name = f'{number:06d}-{label}.png'
-            atomic_bytes(folder / name, encode_image(observation[label], 'png', 90, ''))
-            names.append(str(Path(folder.name) / name))
+            raw_metadata = portable_request_metadata(observation.get(f'{label}_metadata'))
+            metadata = capture_metadata(
+                software=self.software, acquired_at=observation.get(f'{label}_received_at'),
+                camera=self.camera_identity, actual=raw_metadata, session_id=self.session_id,
+            )
+            image = encode_image(observation[label], 'png', 90, self.output['artist'],
+                                 metadata=metadata, copyright=self.output.get('copyright', ''))
+            names.append((Path(folder.name) / name).as_posix())
+            records.update({
+                f'{label}_request_metadata': raw_metadata,
+                f'{label}_sha256': hashlib.sha256(image).hexdigest(),
+            })
+            atomic_bytes(folder / name, image)
         if 'motion' not in self.handles:
             self._csv('motion', ['pair', 'rule_id', 'settings_id', 'detection_settings_id',
                                  'before_s', 'after_s', 'score', 'before_file', 'after_file'])
@@ -231,9 +270,7 @@ class SessionStore:
         metadata_name = f'{number:06d}-metadata.json'
         atomic_bytes(folder / metadata_name, json_bytes({
             'pair': number, 'rule_id': rule_id, 'roi': self.document['settings']['roi'],
-            'before_file': names[0], 'after_file': names[1],
-            'before_request_metadata': observation.get('before_metadata'),
-            'after_request_metadata': observation.get('after_metadata')}))
+            'before_file': names[0], 'after_file': names[1], **records}))
         self._row('motion', [number, rule_id, 1, 1,
                              observation['before_s'], observation['after_s'],
                              observation['score'], *names])

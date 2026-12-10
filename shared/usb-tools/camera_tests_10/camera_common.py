@@ -851,9 +851,12 @@ def _require_number(name: str, value: Any) -> float:
 def _validate_capture(value: Any) -> None:
     if not isinstance(value, dict):
         raise CameraConfigError("capture must be a dictionary")
-    _reject_unknown(value, {"artist", "preview", "still", "timelapse", "video"}, "capture")
-    if "artist" in value and not isinstance(value["artist"], str):
-        raise CameraConfigError("capture.artist must be a string")
+    _reject_unknown(value, {"artist", "copyright", "legacy_copyright", "preview", "still", "timelapse", "video"}, "capture")
+    for field in ("artist", "copyright"):
+        if field in value and not isinstance(value[field], str):
+            raise CameraConfigError(f"capture.{field} must be a string")
+    if "legacy_copyright" in value and type(value["legacy_copyright"]) is not bool:
+        raise CameraConfigError("capture.legacy_copyright must be boolean")
     if "preview" in value:
         preview = value["preview"]
         if not isinstance(preview, dict):

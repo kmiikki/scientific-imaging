@@ -245,8 +245,10 @@ def write_pts(video, destination, expected_packets, ffprobe, timeout=120):
 
 def decode_diagnostics(video, log, ffmpeg, timeout=120):
     with log.open('xb') as err:
+        # The null sink verifies decoded frames and does not use container tags.
         result = subprocess.run([str(ffmpeg), '-hide_banner', '-v', 'warning', '-threads', '1',
-                                 '-i', str(video), '-map', '0:v:0', '-an', '-fps_mode', 'passthrough',
+                                 '-i', str(video), '-map', '0:v:0', '-map_metadata:s:v:0', '-1',
+                                 '-an', '-fps_mode', 'passthrough',
                                  '-enc_time_base', '1:1000000', '-f', 'null', '-'], stdout=subprocess.DEVNULL, stderr=err, timeout=timeout)
     count, examples, corruption = 0, [], False
     with log.open(encoding='utf-8', errors='replace') as lines:

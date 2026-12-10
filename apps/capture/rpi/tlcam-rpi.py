@@ -31,7 +31,7 @@ from camera_shared.config_discovery import discover
 from capture_common.files import read_json
 from tlcam.schedule import load_csv, validate as validate_schedule
 
-VERSION = '1.0.1'
+VERSION = '1.0.2'
 
 
 def positive(text):
@@ -59,6 +59,7 @@ def parser():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument('--debug', action='store_true', help='show request, preview and libcamera diagnostics')
     p.add_argument('-v', '--verbose', action='store_true', help='show resolved camera and stream settings')
+    p.add_argument('--quiet', action='store_true', help='omit per-image terminal rows')
     p.add_argument('--version', action='version', version='tlcam-rpi.py ' + VERSION)
     p.add_argument('-i', '--interactive', action='store_true', help='prompt for camera and timelapse settings')
     p.add_argument('-a', '--auto-start', action=argparse.BooleanOptionalAction, default=None)
@@ -113,7 +114,7 @@ def parser():
     p.add_argument('--inverse', action=argparse.BooleanOptionalAction, default=None)
     p.add_argument('-p', '--preview', action=argparse.BooleanOptionalAction, default=None)
     p.add_argument('--preview-width', type=int)
-    p.add_argument('--preview-fps', type=positive)
+    p.add_argument('--preview-fps', type=positive, help='initial preview FPS limit; [ and ] adjust it in the window')
     p.add_argument('--preview-view', choices=('follow', 'roi', 'fov'))
     p.add_argument('--fullscreen', action=argparse.BooleanOptionalAction, default=None)
     p.add_argument('--text', action=argparse.BooleanOptionalAction, default=None)
@@ -127,7 +128,10 @@ def parser():
     p.add_argument('--start', type=number)
     p.add_argument('--format', choices=('jpg', 'png'))
     p.add_argument('--quality', type=int)
-    p.add_argument('--artist')
+    p.add_argument('--artist', help='image author (otherwise use configured Artist or local artist.txt)')
+    p.add_argument('--copyright', help='optional independent copyright notice')
+    p.add_argument('--legacy-copyright', action=argparse.BooleanOptionalAction, default=None,
+                   help='use Artist as Copyright when no independent notice is configured')
     p.add_argument('-f', '--force', action='store_true')
     return p
 
@@ -187,7 +191,7 @@ def timelapse_settings(args):
     sources = discover('tlcam-rpi.json', start=Path.cwd(), explicit=args.tlconfig)
     allowed = {'capture': {'interval_s', 'duration_s', 'max_frames', 'auto_start_capture'},
                'output': {'base_dir', 'datetime_dir', 'name', 'prefix', 'digits',
-                          'first_number', 'format', 'jpeg_quality', 'artist'},
+                          'first_number', 'format', 'jpeg_quality', 'artist', 'copyright', 'legacy_copyright'},
                'preview': {'enabled', 'max_fps', 'width', 'view', 'fullscreen', 'text',
                            'text_style'}}
     allowed['detection'] = set(result['detection'])
@@ -248,7 +252,8 @@ def timelapse_settings(args):
     for key, value in (('base_dir', args.output_dir), ('datetime_dir', args.datetime_dir),
                        ('name', args.name), ('prefix', args.prefix), ('digits', args.digits),
                        ('first_number', args.start), ('format', args.format),
-                       ('jpeg_quality', args.quality), ('artist', args.artist)):
+                       ('jpeg_quality', args.quality), ('artist', args.artist),
+                       ('copyright', args.copyright), ('legacy_copyright', args.legacy_copyright)):
         if value is not None:
             o[key] = str(Path(value).expanduser().resolve()) if key == 'base_dir' else value
     for key, value in (('enabled', args.preview), ('max_fps', args.preview_fps),
@@ -305,14 +310,16 @@ def still_arguments(args, timelapse):
                  'exposure', 'auto_exposure', 'gain', 'iso', 'auto_wb', 'rgain', 'bgain',
                  'af_mode', 'af_lock', 'lens_position', 'focus_distance', 'roi',
                  'fov', 'rotate', 'grayscale', 'inverse', 'format', 'quality',
-                 'artist', 'name', 'prefix', 'digits', 'start', 'force', 'interactive'):
+                 'artist', 'copyright', 'legacy_copyright', 'name', 'prefix', 'digits', 'start',
+                 'force', 'interactive'):
         setattr(other, name, getattr(args, name))
     other.camera_number = int(args.camera_number) if args.camera_number is not None else None
     output = timelapse['output']
     for key, attr in (('base_dir', 'output_dir'), ('datetime_dir', 'datetime_dir'),
                       ('name', 'name'), ('prefix', 'prefix'), ('digits', 'digits'),
                       ('first_number', 'start'), ('format', 'format'),
-                      ('jpeg_quality', 'quality'), ('artist', 'artist')):
+                      ('jpeg_quality', 'quality'), ('artist', 'artist'),
+                      ('copyright', 'copyright'), ('legacy_copyright', 'legacy_copyright')):
         if key in output:
             setattr(other, attr, Path(output[key]) if key == 'base_dir' else output[key])
     other.preview = timelapse['preview']['enabled']
@@ -353,6 +360,18 @@ def ask_start(preview, stop):
     return False
 
 
+def print_image_row(row, digits, day_and_zone):
+    dispatch = datetime.fromisoformat(row['ts_iso'])
+    label = dispatch.strftime('%Y-%m-%d  UTC%z')
+    if label != day_and_zone:
+        print(f'\n{label}')
+        print(f"{'Image':<{max(6, digits)}}  {'Time':>8}  {'Elapsed':>12}  {'Capture + save':>15}")
+    print(f"{row['number']:0{digits}d}  ".ljust(max(6, digits) + 2)
+          + f"{dispatch:%H:%M:%S}  {float(row['time']):9.1f} s  {float(row['latency_s']):12.3f} s",
+          flush=True)
+    return label
+
+
 def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
         sync=None, fraction=get_sec_fractions, preview_factory=TimelapsePreview):
     os.environ.setdefault('LIBCAMERA_LOG_LEVELS', '*:DEBUG' if args.debug else '*:WARN')
@@ -369,6 +388,9 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
     machine = None
     reason = 'requested'
     exit_code = 0
+    day_and_zone = None
+    total_capture_save = max_capture_save = 0.0
+    reported_saves = 0
     try:
         options, sources = timelapse_settings(args)
         if not options['capture']['auto_start_capture'] and not sys.stdin.isatty() and not args.list_modes:
@@ -406,7 +428,8 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
                   'first_number': config['capture']['still']['start'],
                   'format': settings['image']['format'],
                   'jpeg_quality': settings['image']['quality'],
-                  'artist': config['capture']['artist']}
+                  'artist': config['capture']['artist'],
+                  'copyright': config['capture'].get('copyright', '')}
         preflight(config['directory'], output, args.force)
         bounds = still.roi_bounds(config['roi'])
         cap.target_fps = settings.get('stream', {}).get('fps')
@@ -428,8 +451,9 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
             cap.picam.real.post_callback = preview.receive
         cap.start()  # Verify one-shot AF, when selected, before the measurement clock.
         _, first = cap.read(record_preview=False)
-        print(f"Timelapse {VERSION} | {camera['model']} #{camera['num']} | "
-              f"{config['resolution'][0]}x{config['resolution'][1]} | interval {capture['interval_s']} s", flush=True)
+        print(f"Raspberry Pi Timelapse {VERSION}\n"
+              f"Camera: {camera['model']} | Resolution: {config['resolution'][0]} × {config['resolution'][1]} | "
+              f"Interval: {capture['interval_s']:g} s", flush=True)
         if args.verbose or args.debug:
             print('Config sources:', ', '.join(map(str, [*config['sources'], *sources])) or 'defaults/CLI')
             print('Stream configuration:', json.dumps(cap.actual_configuration, default=str))
@@ -465,12 +489,20 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
                             'capture': deepcopy(capture), 'output': deepcopy(output),
                             'preview': deepcopy(options['preview']), 'roi': deepcopy(config['roi']),
                             'detection': deepcopy(detector_settings), 'schedule': deepcopy(options['schedule'])}
-        sources = [*config['sources'], *sources]
+        provenance = [dict(path=path, role='camera') for path in config['sources']]
+        provenance.extend(dict(path=path, role='timelapse') for path in sources)
+        if config['roi_source'] and config['roi_source'] != 'rpicam.json embedded ROI':
+            provenance.append(dict(path=config['roi_source'], role='roi'))
+        if args.schedule is not None:
+            provenance.append(dict(path=args.schedule, role='schedule'))
         store = SessionStore(config['directory'], output, still.json_safe(session_settings),
-                             camera, cap, sources, config['requested_iso'], force=args.force)
+                             camera, cap, provenance, config['requested_iso'], force=args.force,
+                             software_version=VERSION)
         store.capture_window = machine.capture_window
         print(f'Session directory: {store.directory}\nMetadata: {store.meta_path.name}', flush=True)
-        print('Ctrl+C stops after the current image. ? shows preview controls. Q/Esc closes the window only.', flush=True)
+        print('Ctrl+C stops after the current image.', flush=True)
+        if preview.enabled:
+            print('Preview: [ / ] adjusts FPS, ? shows controls, Q/Esc closes the window.', flush=True)
         store.started()
         # Align the origin near the next wall-clock second, then use monotonic targets.
         if sync is None:
@@ -582,7 +614,7 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
                 last_acquisition = max(.001, frame_received_s - acquisition_start)
                 if detect_due:
                     pair = motion.observe(full, metadata, bounds, frame_received_s,
-                                          machine, image_saved=attempt is not None)
+                                          machine, image_saved=attempt is not None, received_at=received_at)
                     next_detect = frame_received_s + detector_settings['interval_s']
                 if attempt is None:
                     machine.advance(clock.now())
@@ -605,7 +637,8 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
                     machine.finish(clock.now(), saved=False)
                 try:
                     store.event('capture_failed' if attempt is not None else 'detection_failed',
-                                str(exc), f'{clock.now():.9f}', machine.cycle)
+                                {'error_type': type(exc).__name__, 'errno': getattr(exc, 'errno', None)},
+                                f'{clock.now():.9f}', machine.cycle)
                 except OSError as log_error:
                     print(f'ERROR: Could not record failure: {log_error}', file=sys.stderr)
                 raise
@@ -617,10 +650,13 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
             flush_events()
             # The last lores view remains mapped while the full measurement image is saved.
             if attempt is not None:
-                print(f"{row['ts_iso']} time {row['time']} {row['filename']} latency {row['latency_s']} s", flush=True)
+                capture_save = float(row['latency_s'])
+                total_capture_save += capture_save
+                max_capture_save = max(max_capture_save, capture_save)
+                reported_saves += 1
+                if not args.quiet:
+                    day_and_zone = print_image_row(row, output['digits'], day_and_zone)
         reason = machine.stopped or 'requested'
-        print(f'Timelapse ended ({reason}): {machine.saved} saved, {machine.failed} failed, '
-              f'{machine.dropped} missed.', flush=True)
         exit_code = 0 if reason in ('max_frames', 'duration', 'number_limit', 'requested') else 1
     except KeyboardInterrupt:
         reason = 'requested'
@@ -636,11 +672,19 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
                 if machine.attempt is not None:
                     machine.finish(clock.now() if clock is not None else machine.time, saved=False)
                 try:
-                    store.finish(machine, reason if reason != 'requested' or not machine.stopped else machine.stopped,
-                                 clock.now() if clock is not None else 0)
+                    end_reason = machine.stopped if reason == 'requested' and machine.stopped else reason
+                    elapsed = clock.now() if clock is not None else 0
+                    store.finish(machine, end_reason, elapsed)
                 except OSError as exc:
                     print(f'ERROR: Session metadata incomplete: {exc}', file=sys.stderr)
                     exit_code = 1
+                print(f"\nSaved: {machine.saved} | Failed: {machine.failed} | Missed: {machine.dropped} | "
+                      f"Requested limit: {capture['max_frames'] or 'unlimited'} | Elapsed: {elapsed:.1f} s",
+                      flush=True)
+                if reported_saves:
+                    print(f"Capture + save: mean {total_capture_save / reported_saves:.3f} s, "
+                          f"max {max_capture_save:.3f} s", flush=True)
+                print(f"Stopped: {end_reason.replace('_', ' ')}", flush=True)
         finally:
             try:
                 if store is not None:

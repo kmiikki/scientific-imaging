@@ -16,12 +16,14 @@ No Raspberry Pi / Picamera2 modules are imported by this program.
 
 from __future__ import annotations
 
+VERSION = "1.0.1"
+
 # Resolve shared helpers relative to the source/payload, including symlinked commands.
 if __name__ == "__main__":
     import sys
 
     if sys.argv[1:] == ["--version"]:
-        print("roi-camera-usb.py 1.0.0")
+        print(f"roi-camera-usb.py {VERSION}")
         raise SystemExit(0)
 
 from pathlib import Path as _ModulePath
@@ -32,6 +34,7 @@ if _shared_modules.is_dir():
 
 import argparse
 from copy import deepcopy
+from datetime import datetime
 import importlib.util
 import math
 import os
@@ -178,6 +181,10 @@ def parse_args() -> argparse.Namespace:
         metavar="FILE",
         help="roi-select.py path. Default: alongside this program or on PATH.",
     )
+    parser.add_argument("--artist", help="Optional image author, or empty to disable artist.txt.")
+    parser.add_argument("--copyright", help="Optional image copyright notice.")
+    parser.add_argument("--legacy-copyright", action=argparse.BooleanOptionalAction, default=None,
+                        help="Use Artist as Copyright when no independent notice is configured.")
     parser.add_argument(
         "--legacy-file",
         action="store_true",
@@ -1002,6 +1009,34 @@ def _write_fov(path: Path, image) -> None:
         raise ROICameraUSBError(f"unable to write {path.name}")
 
 
+class _CaptureStamp:
+    def __init__(self, capture):
+        self.capture = capture
+        self.received = None
+
+    def read(self):
+        ok, frame = self.capture.read()
+        if ok and frame is not None:
+            self.received = datetime.now().astimezone()
+        return ok, frame
+
+
+def _capture_png_writer(camera, attribution, capture):
+    from camera_shared.camera_session import encode_image
+    from camera_shared.image_metadata import capture_metadata
+    from capture_common.files import atomic_bytes
+
+    artist, copyright_notice = attribution
+
+    def write(path, pixels):
+        metadata = capture_metadata(
+            software=f"{TOOL_NAME} {VERSION}", acquired_at=capture.received,
+            camera={"model": camera["name"]})
+        atomic_bytes(path, encode_image(pixels, "png", 90, artist, metadata=metadata,
+                                       copyright=copyright_notice), replace=True)
+    return write
+
+
 def _preview_and_capture(
     cap: cv2.VideoCapture,
     camera: dict[str, Any],
@@ -1013,12 +1048,15 @@ def _preview_and_capture(
     windows_capabilities: dict[str, Any] | None = None,
     selector_module=None,
     legacy_file: bool = False,
+    capture_stamp=None,
+    write_capture=None,
 ):
     # Warm up the stream with a few frames.  Do not impose a fixed multi-second
     # delay; the latest frame is always used when Enter/Space is pressed.
     frame = None
+    reader = capture_stamp or cap
     for _ in range(8):
-        ok, candidate = cap.read()
+        ok, candidate = reader.read()
         if ok and candidate is not None:
             frame = candidate
     if frame is None:
@@ -1098,7 +1136,7 @@ def _preview_and_capture(
             "normal_position": None,
         }
         print("Live ROI selection: Enter/Space save; P freeze; R rotate; Esc/Q exit")
-        return selector_module.select_roi_live(cap, frame, host=host, on_key=change_exposure)
+        return selector_module.select_roi_live(reader, frame, host=host, on_key=change_exposure)
 
     print("")
     print("Preview controls")
@@ -1116,7 +1154,7 @@ def _preview_and_capture(
     window_seen = False
     try:
         while True:
-            ok, raw = cap.read()
+            ok, raw = reader.read()
             if ok and raw is not None:
                 frame = raw
 
@@ -1164,7 +1202,7 @@ def _preview_and_capture(
             key &= 0xFF
 
             if key in (10, 13, 32):
-                _write_fov(output_path, processed)
+                (write_capture or _write_fov)(output_path, processed)
                 print(f"Captured: {output_path}")
                 return True
 
@@ -1319,7 +1357,7 @@ def _load_selector(selector: Path):
     return module
 
 
-def _save_live_selection(selector_module, raw_roi, frame, output_dir: Path, *, force: bool):
+def _save_live_selection(selector_module, raw_roi, frame, output_dir: Path, *, force: bool, write_capture=None):
     import roi_common
 
     fov_path = output_dir / FOV_FILENAME
@@ -1333,8 +1371,12 @@ def _save_live_selection(selector_module, raw_roi, frame, output_dir: Path, *, f
                    "reference": FOV_FILENAME},
     )
     crop = selector_module.crop_final_roi(frame, data)
-    _write_fov(fov_path, frame)
-    selector_module.write_selected_image(selected_path, crop)
+    if write_capture is None:
+        _write_fov(fov_path, frame)
+        selector_module.write_selected_image(selected_path, crop)
+    else:
+        write_capture(fov_path, frame)
+        write_capture(selected_path, crop)
     roi_common.save_roi(data, roi_path, overwrite=force)
     print(f"Saved: {fov_path}, {roi_path}, {selected_path}")
 
@@ -1372,6 +1414,16 @@ def main() -> int:
         hardware_key = str(camera["key"])
 
         config, sources = _resolve_config(output_dir, args.config)
+        usb_helpers = Path(__file__).resolve().parent.parent.parent.parent / "apps/capture/usb"
+        if usb_helpers.is_dir() and str(usb_helpers) not in sys.path:
+            sys.path.insert(0, str(usb_helpers))
+        from camera_shared.image_metadata import resolve_attribution
+        configured = config.get("capture", {})
+        attribution = resolve_attribution(
+            configured.get("artist") if args.artist is None else args.artist,
+            configured.get("copyright") if args.copyright is None else args.copyright,
+            legacy_copyright=(configured.get("legacy_copyright", False)
+                              if args.legacy_copyright is None else args.legacy_copyright))
         settings = _effective_settings(config, hardware_key)
 
         modes = camera_usb.get_modes(camera)
@@ -1464,6 +1516,8 @@ def main() -> int:
 
         cap = _open_capture(camera, mode)
         try:
+            capture_stamp = _CaptureStamp(cap)
+            write_capture = _capture_png_writer(camera, attribution, capture_stamp)
             # Some UVC devices reset controls when the stream starts. Reapply
             # desired settings after VideoCapture has configured the mode.
             if sys.platform == "win32":
@@ -1513,6 +1567,8 @@ def main() -> int:
                 windows_capabilities=windows_capabilities,
                 selector_module=selector_module,
                 legacy_file=args.legacy_file,
+                capture_stamp=capture_stamp,
+                write_capture=write_capture,
             )
         finally:
             cap.release()
@@ -1526,6 +1582,7 @@ def main() -> int:
             _save_live_selection(
                 selector_module, raw_roi, accepted_frame, output_dir,
                 force=overwrite_authorized or args.force,
+                write_capture=write_capture,
             )
             return 0
 
