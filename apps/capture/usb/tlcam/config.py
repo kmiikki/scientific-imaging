@@ -218,7 +218,8 @@ def resolve(*, cwd=None, tlconfig=None, camera_file=None, schedule_file=None, ov
         rotate=s['camera']['settings'].get('transforms',{}).get('rotate',0)
         if rotate in (90,270):w,h=h,w
         dimensions(w,h,s['preview']['width'])
-    if roi_status and roi_status["reason"]:warnings.append("ROI: "+roi_status["reason"])
+    if roi_status and roi_status["reason"] and roi_status["status"] != "NOT_FOUND":
+        warnings.append("ROI: " + roi_status["reason"])
     if check_output:
         preflight_output(s["output"], force=force)
     if force:

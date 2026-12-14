@@ -1,5 +1,22 @@
 # Scientific Imaging changelog
 
+## 1.2.3
+
+- Start the Linux installer and browse, diagnose, or preview changes with an
+  ordinary account. System changes check the target permissions before
+  preparing files.
+- Cam-imgcheck 0.3.0 adds optional Laplacian variance history for manual
+  focusing. It uses elapsed time and supports independent visibility, corner
+  and opacity controls alongside the histogram. [Cam-imgcheck guide](docs/cam-imgcheck/README.md)
+- Camera tools align normal, verbose and debug output and preserve useful
+  warnings, errors and capture metadata.
+- The managed `spi` launcher browses, searches and starts installed applications
+  in the selected working directory. Direct commands and the standalone
+  `roiapps.py` menu remain available.
+- The workflow and color calibration guides are available offline in the
+  standard installation. `spi-docs` and the desktop shortcuts open the PDFs.
+  [Deployment and verification](docs/testing/RELEASE_1_2_3.md)
+
 ## 1.2.2
 
 - Raspberry Pi Timelapse 1.0.2 adjusts the preview FPS limit with `[` and `]`

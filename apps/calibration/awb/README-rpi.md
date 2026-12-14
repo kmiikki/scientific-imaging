@@ -1,4 +1,4 @@
-# Optimal AWB — Picamera2 v0.4.3
+# Optimal AWB — Picamera2 v0.4.4
 
 By Kim Miikki. Continuation of the original
 [awbgains.py](https://github.com/kmiikki/rpi-camera/blob/master/python/awbgains.py).

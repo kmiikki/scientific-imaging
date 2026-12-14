@@ -7,7 +7,7 @@ independently of PYTHONPATH.
 """
 from __future__ import annotations
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 
 if __name__ == "__main__":
     import sys
@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from typing import Any
 
 os.environ.setdefault("NO_AT_BRIDGE", "1")
@@ -53,6 +54,11 @@ _HERE = Path(__file__).resolve().parent
 SHARED_DIR = (_HERE / "rpi_preview" if (_HERE / "rpi_preview/camera_common.py").is_file()
               else _HERE if (_HERE / "camera_common.py").is_file()
               else Path(__file__).resolve().parents[3] / "shared/usb-tools/camera_tests_10")
+
+_USB_HELPERS = _HERE if (_HERE/'camera_shared'/'__init__.py').is_file() else _HERE.parents[1]/'capture/usb'
+if str(_USB_HELPERS) not in sys.path:
+    sys.path.insert(0, str(_USB_HELPERS))
+from camera_shared.terminal_output import add_output_arguments, configure_pi_logging, resolve_output_level
 
 
 class ROICameraError(RuntimeError):
@@ -832,6 +838,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=(
         "Select a Raspberry Pi camera ROI live with Picamera2. "
         "Enter/Space saves; --legacy-file captures before image-based selection."))
+    parser.add_argument("--version", action="version", version=f"{TOOL_NAME} {VERSION}")
+    add_output_arguments(parser)
     parser.add_argument("-e", "--exposure", type=_positive_float, metavar="MS",
                         help="Manual exposure in ms; default AE unless rpicam.json requests manual.")
     parser.add_argument("-g", "--gain", type=_positive_float, metavar="MULTIPLIER",
@@ -871,7 +879,7 @@ def parse_args(argv=None) -> argparse.Namespace:
                         help="Use Artist as Copyright when no independent notice is configured.")
     parser.add_argument("--legacy-file", action="store_true", help="Capture, then launch file ROI selector.")
     parser.add_argument("-f", "--force", action="store_true", help="Overwrite workflow outputs without asking.")
-    args = parser.parse_args(argv)
+    args = resolve_output_level(parser.parse_args(argv))
     if args.camera_number is not None and args.camera_number < 1:
         parser.error("--camera-number must start at 1")
     manual_value = args.lens_position is not None or args.focus_distance is not None
@@ -1747,6 +1755,7 @@ def _write_failure_report(output_dir, cap, error):
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    configure_pi_logging(args.debug)
     try:
         if not (args.list_cameras or args.list_modes):
             output_dir = _prepare_output_dir(args.output_dir)
@@ -1791,10 +1800,16 @@ def main(argv=None) -> int:
                                                    lens_position=args.lens_position, wb_mode=args.wb_mode,
                                                    rgain=args.rgain, bgain=args.bgain,
                                                    focus_distance=args.focus_distance)
-            print(f"{TOOL_NAME}: camera index={camera['num']} model={camera['model']} id={camera.get('id')}")
-            print(f"Sensor mode: {mode}; output: {resolution[0]}x{resolution[1]}")
-            print("Config: " + (" -> ".join(map(str, sources)) or "none"))
-            print(f"Exposure limits (us): {cap.exposure_limits}; gain: {cap.gain_limits}")
+            print(f"{TOOL_NAME} {VERSION} | {camera['model']} #{camera['num']} | "
+                  f"{resolution[0]}x{resolution[1]}")
+            print("Exposure:", "auto" if automatic else f"{exposure_ms:g} ms")
+            if args.verbose:
+                print(f"Sensor mode: {mode}")
+                print("Config sources:", " -> ".join(map(str, sources)) or "defaults/CLI")
+                print("Resolved settings:", json.dumps(settings, default=str))
+                print(f"Exposure limits (us): {cap.exposure_limits}; gain: {cap.gain_limits}")
+            if args.debug:
+                print("Camera controls:", json.dumps(cap.controls, default=str))
             # Keep the legacy FOV private until the second-stage selector accepts.
             with tempfile.TemporaryDirectory(prefix=".roi-camera-", dir=output_dir) as temp:
                 stage = Path(temp)
@@ -1808,7 +1823,8 @@ def main(argv=None) -> int:
                 cv2.destroyAllWindows()
                 if not captured:
                     return 0
-                print(f"Accepted frame metadata: {metadata}")
+                if args.debug:
+                    print(f"Accepted frame metadata: {metadata}")
                 if isinstance(captured, tuple):
                     raw_roi, frame = captured
                     _save_live_selection(selector_module, raw_roi, frame, output_dir,
@@ -1831,6 +1847,8 @@ def main(argv=None) -> int:
     except (ROICameraError, camera_rpi.RPiBackendUnavailable, camera_common.CameraConfigError,
             roi_common.ROIError, OSError, ValueError, TypeError, RuntimeError, EOFError, cv2.error) as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        if args.debug:
+            traceback.print_exc()
         return 2
 
 

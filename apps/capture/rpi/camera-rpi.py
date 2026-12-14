@@ -7,7 +7,6 @@ from copy import deepcopy
 from datetime import datetime
 from functools import lru_cache
 import json
-import logging
 import math
 import os
 from pathlib import Path
@@ -30,8 +29,9 @@ from camera_shared.camera_preview import shortcut_panel
 from camera_shared.iso import iso_to_analogue_gain
 from camera_shared.dataset_metadata import portable_config_sources, portable_request_metadata, portable_roi
 from camera_shared.image_metadata import capture_metadata, resolve_attribution
+from camera_shared.terminal_output import add_output_arguments, configure_pi_logging, resolve_output_level
 
-VERSION = '1.1.1'
+VERSION = '1.1.2'
 
 
 def positive(value):
@@ -68,8 +68,7 @@ def parser():
     p.add_argument('-f', '--force', action='store_true', help='archive replaced outputs before publishing replacements')
     p.add_argument('--once', action='store_true', help='one still, no GUI or prompts')
     p.add_argument('--absolute-paths', action='store_true')
-    p.add_argument('-v', '--verbose', action='store_true', help='show resolved camera settings and stream configuration')
-    p.add_argument('--debug', action='store_true', help='include verbose output, camera logs and technical diagnostics')
+    add_output_arguments(p)
     p.add_argument('--config', type=Path)
     p.add_argument('--camera', type=index, help='Picamera2 camera index, not a sensor-model assumption')
     p.add_argument('-n', '--camera-number', type=int, help='1-based entry in detected camera list')
@@ -117,9 +116,7 @@ def parser():
 
 def parse_args(argv=None):
     p = parser()
-    args = p.parse_args(argv)
-    if args.debug:
-        args.verbose = True
+    args = resolve_output_level(p.parse_args(argv))
     if args.iso is not None:
         try:
             args.gain = iso_to_analogue_gain(args.iso)
@@ -840,11 +837,7 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
 
 def main(argv=None):
     args = parse_args(argv)
-    os.environ.setdefault('LIBCAMERA_LOG_LEVELS', '*:DEBUG' if args.debug else '*:WARN')
-    logger = logging.getLogger('picamera2')
-    logger.setLevel(logging.DEBUG if args.debug else logging.WARNING)
-    if args.debug and not logger.hasHandlers():
-        logger.addHandler(logging.StreamHandler())
+    configure_pi_logging(args.debug)
     report = Reporter(absolute=args.absolute_paths)
     try:
         return run(args, report)

@@ -1,4 +1,10 @@
 {
+  "spi": {},
+  "spi-docs": {
+    "extra_payload_files": [
+      "scripts/install/windows/spi-docs.ps1"
+    ]
+  },
   "mgiprofile.py": {},
   "rgbinfo.py": {},
   "rgb-iratios.py": {},

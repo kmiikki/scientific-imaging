@@ -213,6 +213,10 @@ class DirectTests(unittest.TestCase):
     def test_direct_summary(self):
         text=self.direct.ui_summary(dict(name='Test'),(160,100,'MJPG',120),dict(preview=dict(enabled=False)),None,dict(width=640,fps=5,view='fov'),[])
         for t in ('SOURCE','PREVIEW','SAVING','MOTION','PROGRAM','FOV'):self.assertIn(t,text)
+        args = (dict(name='Test'), (160,100,'MJPG',120), dict(preview=dict(enabled=False)),
+                None, dict(width=640,fps=5,view='fov'), [dict(role='camera',path='camera.json')])
+        self.assertNotIn('camera.json', self.direct.ui_summary(*args))
+        self.assertIn('camera.json', self.direct.ui_summary(*args, verbose=True))
 
 
 class VideoTests(unittest.TestCase):

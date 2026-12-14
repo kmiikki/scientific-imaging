@@ -60,6 +60,23 @@ if [[ -L $link || -e $link || -e $runtime || -L $runtime ]]; then
     [[ -L $link && $(readlink -- "$link") == "$relative" && -d $runtime && ! -L $runtime ]] || fail "conflicting or incomplete installation: $link / $runtime"
     present=1
 fi
+write_paths=()
+if [[ $mode == install && $present == 0 ]]; then
+    write_paths=("$target/lib" "$target/${spec[2]}")
+    for path in "$target/bin" "$target/bin-rpi"; do
+        if [[ ! -d $path ]]; then write_paths+=("$target"); break; fi
+    done
+elif [[ $mode == remove && $present == 1 ]]; then
+    write_paths=("$target/lib" "$target/${spec[2]}")
+fi
+for path in "${write_paths[@]}"; do
+    directory=$path
+    while [[ ! -e $directory && ! -L $directory ]]; do
+        directory=$(dirname -- "$directory")
+    done
+    [[ -w $directory && -x $directory ]] ||
+        fail "Write access required for $directory. Run with sudo or select a writable --target. Use --plan or --remove-plan for read-only inspection."
+done
 verify() { payload verify "$runtime" "$link"; }
 if [[ $mode == verify ]]; then
     ((present)) || fail "missing $link"

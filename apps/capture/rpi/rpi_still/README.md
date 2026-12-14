@@ -1,4 +1,4 @@
-# Camera RPi v1.1.0
+# Camera RPi v1.1.2
 
 Picamera2 still camera for Raspberry Pi 5, based on USB camera v0.3.6. Import,
 --help and mocked software tests do not open a camera.
@@ -112,8 +112,8 @@ state. Diagnostics remain in the session log.
 | `--debug` | Verbose output, initial metadata, technical exceptions and debug logs from Picamera2 and libcamera |
 
 Camera RPi sets the libcamera log level for its own process. WARN is the
-ordinary threshold. `--debug` selects DEBUG. An explicit inherited
-`LIBCAMERA_LOG_LEVELS` takes precedence for libcamera.
+ordinary threshold. Normal and verbose modes honor an explicit inherited
+`LIBCAMERA_LOG_LEVELS`. `--debug` selects DEBUG.
 
 ## AF and WB
 

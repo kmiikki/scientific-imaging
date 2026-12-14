@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CamPreview RPi v1.1: live ROI preview, without image/session file output."""
+"""CamPreview RPi v1.1.1: live ROI preview, without image/session file output."""
 from __future__ import annotations
 import argparse
 from copy import deepcopy
@@ -11,6 +11,7 @@ from pathlib import Path
 import sys
 import threading
 import time
+import traceback
 
 HERE = Path(__file__).resolve().parent
 HELPERS = HERE / 'rpi_preview' if (HERE / 'rpi_preview' / 'preview_deps.py').is_file() else HERE
@@ -22,7 +23,8 @@ from preview_deps import rc, common, PreviewWindow
 from preview_backend import PreviewCapture, select_mode
 from preview_geometry import ROI_MODES, ZOOMS, View, roi_source, map_roi, centered_bounds, rectangle, main_crop
 from camera_shared.iso import iso_to_analogue_gain
-VERSION = '1.1'
+from camera_shared.terminal_output import add_output_arguments, configure_pi_logging, resolve_output_level
+VERSION = '1.1.1'
 
 
 def positive(text):
@@ -49,6 +51,7 @@ def lens(text):
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--version',action='version',version='CamPreview RPi '+VERSION)
+    add_output_arguments(p)
     p.add_argument('-i','--interactive',action='store_true',help='show camera chooser when several CSI cameras match')
     p.add_argument('--camera',type=integer,help='Picamera2 index (not model or list position)')
     p.add_argument('-n','--camera-number',type=int,help='1-based detected list entry')
@@ -88,7 +91,7 @@ def parser():
 
 def parse_args(argv=None):
     p = parser()
-    args = p.parse_args(argv)
+    args = resolve_output_level(p.parse_args(argv))
     if args.iso is not None:
         try:
             args.gain = iso_to_analogue_gain(args.iso)
@@ -272,6 +275,7 @@ def overlay(packet,view,camera,plan,roi_error=None):
 
 
 def run(args,*,factory=None,cameras=None,window_factory=PreviewWindow):
+    configure_pi_logging(args.debug)
     run_started=time.monotonic()
     cameras=rc.camera_rpi.discover_cameras(index=args.camera, device=args.device) if cameras is None else cameras
     if args.list_cameras:
@@ -300,9 +304,13 @@ def run(args,*,factory=None,cameras=None,window_factory=PreviewWindow):
             af_mode='auto' if args.af_lock else args.af_mode,lens_position=args.lens_position,focus_distance=args.focus_distance)
         plan['fps']=cap.target_fps
         print(f'CamPreview RPi {VERSION}: {camera["model"]}, index={camera["num"]}, Id={camera.get("id")}')
-        print('Config sources:',', '.join(str(p) for p in sources) or '(defaults)')
-        print('Sensor mode:',plan['index'],plan['mode'],'Preview:',plan['size'],'FPS target:',plan['fps'])
-        print('Camera configuration:',json.dumps(cap.picam.camera_configuration(),default=str))
+        print(f"Preview: {plan['size'][0]}x{plan['size'][1]} @ {plan['fps']:g} fps target")
+        print('Controls: Space ROI/FOV, P pause, Z zoom, T text, F fullscreen, Q/Esc close.')
+        if args.verbose:
+            print('Config sources:', ', '.join(map(str, sources)) or 'defaults/CLI')
+            print('Resolved settings:', json.dumps(settings, default=str))
+            print('Sensor mode:', plan['index'], plan['mode'])
+            print('Camera configuration:', json.dumps(cap.picam.camera_configuration(), default=str))
         for message in warnings+plan['warnings']:
             print('WARNING:',message)
         transform=settings.get('transforms',{})
@@ -372,14 +380,15 @@ def run(args,*,factory=None,cameras=None,window_factory=PreviewWindow):
                 last=packet
                 if display_start is None:
                     display_start=time.monotonic()
-                    print(f'First frame: {display_start-started:.3f} s after stream start; total startup {display_start-run_started:.3f} s. Verification does not gate preview.')
+                    if args.verbose:
+                        print(f'First frame: {display_start-started:.3f} s after stream start; total startup {display_start-run_started:.3f} s. Verification does not gate preview.')
                 statuses=packet['record']['status']
                 signature=(tuple(statuses.items()),packet['record'].get('focus_error'))
                 if signature!=previous_status:
                     print('Readback:',statuses)
                     if packet['record'].get('focus_error'):
                         print('AF ERROR:',packet['record']['focus_error'])
-                    if any(s=='ERROR' for s in statuses.values()):
+                    if args.debug or any(s=='ERROR' for s in statuses.values()):
                         print('Diagnostics:',json.dumps(packet['record']['verification'],default=str))
                     previous_status=signature
                 fps=packet['record'].get('measured_fps')
@@ -468,7 +477,7 @@ def run(args,*,factory=None,cameras=None,window_factory=PreviewWindow):
             elif key in (ord('f'),ord('F')):
                 window.toggle_fullscreen()
                 cv2.setMouseCallback(window.name,mouse)
-        if measured_display is not None:
+        if args.verbose and measured_display is not None:
             print(f'Measured GUI render average {measured_display:.2f} fps; callback delivery {cap.measured_fps}; neither is advertised sensor FPS')
         return 0
     finally:
@@ -492,6 +501,8 @@ def main(argv=None):
         return 130
     except Exception as exc:
         print('ERROR:',exc,file=sys.stderr)
+        if args.debug:
+            traceback.print_exc()
         return 1
 
 

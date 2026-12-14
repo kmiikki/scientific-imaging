@@ -89,6 +89,7 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -102,8 +103,13 @@ os.environ.setdefault('NO_AT_BRIDGE', '1')
 import cv2
 import numpy as np
 
+_USB_HELPERS = Path(__file__).resolve().parents[2] / "capture" / "usb"
+if str(_USB_HELPERS) not in sys.path:
+    sys.path.insert(0, str(_USB_HELPERS))
+from camera_shared.terminal_output import add_output_arguments, resolve_output_level
 
-VERSION = "0.11"
+
+VERSION = "0.11.1"
 PROGRAM_NAME = "campreview-usb.py"
 WINDOW_NAME = "USB camera preview"
 ROI_JSON_NAME = "roi.json"
@@ -281,7 +287,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config", help="Explicit camera config; otherwise inherit usbcam.json")
     parser.add_argument("--camera", help="VID:PID hardware key")
     parser.add_argument("-n", "--camera-number", type=int, metavar="N", help="Choose camera number N from the matching camera list (starting at 1)")
-    return parser.parse_args()
+    add_output_arguments(parser)
+    return resolve_output_level(parser.parse_args())
 
 
 def run_v4l2(device: str, extra: list[str]) -> str:
@@ -1489,8 +1496,11 @@ def main() -> int:
         args.device = camera.get("device")
         settings = deep_merge(config["defaults"], config["cameras"].get(camera["key"], {}))
         args.rotate = args.rotate if args.rotate is not None else settings.get("transforms", {}).get("rotate", settings.get("geometry", {}).get("rotation", 0))
-        for source in sources:
-            print("Camera config: " + os.path.relpath(source, Path.cwd()))
+        if args.verbose:
+            print("Config sources:", ", ".join(os.path.relpath(p, Path.cwd()) for p in sources) or "defaults/CLI")
+            print("Resolved settings:", json.dumps(settings, default=str))
+        if args.debug:
+            print("Backend:", "DirectShow" if sys.platform == "win32" else "V4L2")
         resolution = settings.get("resolution", {})
         if args.width is None and args.height is None:
             args.width, args.height = resolution.get("width"), resolution.get("height")
@@ -2005,6 +2015,8 @@ def main() -> int:
         return 130
     except (ValueError, RuntimeError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
+        if args.debug:
+            traceback.print_exc()
         return 1
     finally:
         if cap is not None:

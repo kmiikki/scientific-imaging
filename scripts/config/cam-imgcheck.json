@@ -1,6 +1,6 @@
 {
   "name": "cam-imgcheck",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "source": "apps/capture/rpi/cam-imgcheck",
   "category": "bin-rpi",
   "entry": "cam-imgcheck.py",
@@ -20,14 +20,14 @@
     "imgcheck.gui",
     "imgcheck.review"
   ],
-  "version_output": "cam-imgcheck.py 0.2.1",
+  "version_output": "cam-imgcheck.py 0.3.0",
   "files": {
     "cam-imgcheck.py": "b431cfc7abcd169a14e7059853ae13aef809cdbf0ff72e6d9f2509cda64fd800",
-    "source/apps/capture/rpi/cam-imgcheck.py": "4e702c2945ab174d14a412625bfbfe50d83b44fb81df09261705b0324466d799",
+    "source/apps/capture/rpi/cam-imgcheck.py": "8e2b37b16ec4ffbdfe6ef320f10b438bbfe1fe62369748a3cebf911db9b8ff03",
     "source/apps/roi/editor/roi-camera-rpi.py": "f17f4c7b360c60aee4fe123d38e91b543710ee390a9185ee3b515da2128ae734",
     "source/apps/calibration/focus/roi-sharpness-rpi.py": "bc9f31c14c57bd9b5948f4b3305ab2f52c0f2d65c14371546bccea62e6954800",
-    "source/apps/capture/rpi/imgcheck/__init__.py": "3474bca4e95cc00a778032d0602e386eccaa263a473f54deddd80b40cf46eb28",
-    "source/apps/capture/rpi/imgcheck/gui.py": "815b07edb8cb858f034dfc339fd977fe0222d0b4dfd32e8f365ca312e4091b47",
+    "source/apps/capture/rpi/imgcheck/__init__.py": "67a61028baa5f963542220b6f77aeb6bf86198a03c055597352bac1dac427857",
+    "source/apps/capture/rpi/imgcheck/gui.py": "ab620db179dd3c49614438a5b2f0a99979a26440e2edbb34e8b4619b3b3d8c3a",
     "source/apps/capture/rpi/imgcheck/photometry.py": "c925b27b5a2fd9363bfa168f11843b59ed38f92c0d2538faf220f9c093b1b594",
     "source/apps/capture/rpi/imgcheck/regions.py": "bc11868d3c146f25b7e8ed82415bdaea64ee1f0b2ac5dbd538a897e389c30918",
     "source/apps/capture/rpi/imgcheck/review.py": "a9fd3645f5ec8cf941d58be91105229f52e895acaf56a27f68393bb44318e9c9",
@@ -58,6 +58,7 @@
     "source/shared/usb-tools/camera_tests_10/cli_input.py": "a8f1f3930d849c60b61c676f4a2fc7918736062d5f7d889a87a1e0b7e3c77b2f",
     "source/shared/usb-tools/camera_tests_10/roi_common.py": "0e8f0e50a7ee908ab281d12aa62d6ee07b7bcadee60466f3d6ab3ff97d441867",
     "source/apps/capture/usb/camera_shared/image_metadata.py": "7ca29015b711f212824cb6c12b24119b38c3ff14eb738932729ba72e079a7b67",
-    "source/apps/capture/usb/camera_shared/dataset_metadata.py": "188eed81ab94ae5a40a9390af68fd4f00398455a62476b1645a990b9b649294c"
+    "source/apps/capture/usb/camera_shared/dataset_metadata.py": "188eed81ab94ae5a40a9390af68fd4f00398455a62476b1645a990b9b649294c",
+    "source/apps/capture/rpi/imgcheck/sharpness_history.py": "df370ab2d7937854bebf6a9b50c8ee613a4b4214e3615ca5cce9a613ad15a63b"
   }
 }

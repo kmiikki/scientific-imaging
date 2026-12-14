@@ -1,4 +1,4 @@
-# cam-imgcheck.py 0.2.0
+# cam-imgcheck.py 0.3.0
 
 Commands in this guide run from the bundled `source/` directory. For the repository
 launcher, see the [repository usage guide](../../../../../../../docs/cam-imgcheck/README.md).
@@ -71,6 +71,11 @@ pages or the pages of the measurement panel.
 | T | Toggle analysis rows and actual window height | `--analysis {show,hide}`, default hide |
 | ? | Toggle extended key guide | `--show-keys`, initially closed |
 | H | Independently toggle histogram | `--histogram` / `--hide-histogram`, initially visible |
+| Z | Toggle live Laplacian variance history | `--sharpness-history`, off by default |
+| N | Toggle graph measurement area | `--sharpness-scope active\|fov`, default active |
+| 6 | Cycle the sharpness graph corner | `--sharpness-position`, default top-left |
+| 4 / 5 | Decrease or increase graph background opacity | `--sharpness-opacity`, default 76% |
+| Backspace | Reset history and maximum | `--sharpness-seconds SECONDS` sets the window, default 60 s |
 
 These work in LIVE/REVIEW. Main-window R rotates; W → R enters WB gains. T shows
 ROI geometry, RGB/GRAY statistics, sharpness, AF, DigitalGain and WYSIWYG metrics.
@@ -112,6 +117,16 @@ I cycles reported numeric ISP controls; comma/period decrease/increase. For exam
 Repeat `--isp` for different names. Bounds come from the camera. Requests remain
 separate from readback; absent readback is `None`. Electronic aperture requires a
 reported numeric Aperture control.
+
+## Focus history
+
+Enable the graph with Z. Measure the active analysis area, or use N to select
+the full field with an ROI still active. The graph uses the source-stream pixels
+and elapsed host monotonic time. The running maximum is retained until reset.
+Hold exposure, gain, lighting and target detail constant while adjusting focus.
+This metric supports relative focusing comparisons. Measurements resume in live
+mode, and the graph holds during pause and still review. Switching measurement
+area or stream geometry starts a fresh comparison.
 
 ## ROI and histogram
 
@@ -175,12 +190,12 @@ The following help belongs to this version. `None` means no explicit value.
 Numeric camera limits depend on sensor mode; see [hardware procedures](LAITETESTIT.md).
 
 ```text
-usage: cam-imgcheck.py [-h] [--version] [--list-cameras] [-i]
+usage: cam-imgcheck.py [-h] [--version] [-v] [--debug] [--list-cameras] [-i]
                        [--camera CAMERA | --camera-id CAMERA_ID] [-c CONFIG]
                        [--list-modes] [--sensor-mode SENSOR_MODE]
                        [--resolution WxH] [--shutter US | --ae] [--ag AG]
-                       [--awb | --awbgains R,B | --awb-lock]
-                       [--lock-controls] [--isp NAME=VALUE]
+                       [--awb | --awbgains R,B | --awb-lock] [--lock-controls]
+                       [--isp NAME=VALUE]
                        [--isp-select {Brightness,Contrast,Saturation,Sharpness,ExposureValue,Aperture}]
                        [--af-mode {manual,auto,continuous}]
                        [--lens-position D] [--af-lock] [--roi-file ROI_FILE]
@@ -192,11 +207,18 @@ usage: cam-imgcheck.py [-h] [--version] [--list-cameras] [-i]
                        [--hist-opacity PERCENT]
                        [--hist-position {bottom-right,bottom-left,top-left,top-right}]
                        [--hist-mode {off,RGB,GRAY,RGB+GRAY}] [--histogram |
-                       --hide-histogram] [--display-width DISPLAY_WIDTH]
+                       --hide-histogram] [--sharpness-history]
+                       [--sharpness-seconds SECONDS]
+                       [--sharpness-scope {active,fov}]
+                       [--sharpness-position {bottom-right,bottom-left,top-left,top-right}]
+                       [--sharpness-opacity PERCENT]
+                       [--display-width DISPLAY_WIDTH]
                        [--display-height DISPLAY_HEIGHT]
                        [--output-dir OUTPUT_DIR] [--prefix PREFIX]
                        [--number START] [--digits DIGITS] [--no-datetime]
                        [--format {png,jpg}] [--quality QUALITY]
+                       [--artist ARTIST] [--copyright COPYRIGHT]
+                       [--legacy-copyright | --no-legacy-copyright]
                        [--save-reference] [--start-mode {live,review} |
                        --no-live] [--preview-mode {verified,fast}]
                        [--ev-step EV_STEP] [--aperture F] [--once]
@@ -207,6 +229,10 @@ camera.
 options:
   -h, --help            show this help message and exit
   --version             show program's version number and exit
+  -v, --verbose         show configuration, sensor mode and timing details
+                        (default: False)
+  --debug               include verbose output, camera logs and request
+                        diagnostics (default: False)
   --list-cameras        list detected CSI cameras and exit (default: False)
   -i, --interactive     enable the selection menu on a terminal (also opened
                         automatically for multiple CSI cameras) (default:
@@ -229,11 +255,11 @@ options:
                         1..1000000 within mode range; otherwise
                         configuration/AE (default: None)
   --ae, --auto-exposure
-                        enable automatic exposure time; may combine with
-                        fixed AG (default: False)
-  --ag AG               positive analogue gain multiplier within selected
-                        camera limits; otherwise configuration or automatic
-                        under AE (default: None)
+                        enable automatic exposure time; may combine with fixed
+                        AG (default: False)
+  --ag AG               positive analog gain multiplier within selected camera
+                        limits; otherwise configuration or automatic under AE
+                        (default: None)
   --awb, --auto-wb      enable automatic white balance; otherwise use
                         configuration or AWB (default: False)
   --awbgains, --colour-gains R,B
@@ -241,8 +267,8 @@ options:
                         ColourGains range (default: None)
   --awb-lock            start AWB, freeze measured R/B gains and verify
                         manually (default: False)
-  --lock-controls       freeze measured exposure, AG and WB at startup (GUI
-                        K) (default: False)
+  --lock-controls       freeze measured exposure, AG and WB at startup (GUI K)
+                        (default: False)
   --isp NAME=VALUE      repeatable scalar within reported camera limits:
                         Brightness, Contrast, Saturation, Sharpness,
                         ExposureValue, Aperture (default: [])
@@ -256,8 +282,8 @@ options:
                         limits (default: None)
   --af-lock             single AF search and verified manual lens lock,
                         requires AF hardware (default: False)
-  --roi-file ROI_FILE   explicit native ROI JSON (default: C, P, GP)
-                        (default: None)
+  --roi-file ROI_FILE   explicit native ROI JSON (default: C, P, GP) (default:
+                        None)
   --roi-px X,Y,W,H      manual rectangle in main pixels: nonnegative x,y and
                         positive width,height within FOV (default: None)
   --roi-source {fov,json,manual}
@@ -271,11 +297,11 @@ options:
                         ROI (default: active)
   --low LOW             inclusive shadow threshold, 8-bit DN, 0 <= low < high
                         (default: 0)
-  --high HIGH           inclusive highlight threshold, 8-bit DN, low < high
-                        <= 255 (default: 255)
+  --high HIGH           inclusive highlight threshold, 8-bit DN, low < high <=
+                        255 (default: 255)
   --rotate {0,90,180,270}
-                        clockwise display and saved image rotation in
-                        degrees, after native ROI crop (default: 0)
+                        clockwise display and saved image rotation in degrees,
+                        after native ROI crop (default: 0)
   --analysis {show,hide}
                         initial visibility of detailed analysis text; metrics
                         are always computed (default: hide)
@@ -291,11 +317,24 @@ options:
                         histogram corner in displayed camera image (default:
                         bottom-right)
   --hist-mode {off,RGB,GRAY,RGB+GRAY}
-                        channel curves (GRAY is BGR2GRAY on encoded pixels)
-                        or hide (default: RGB+GRAY)
+                        channel curves (GRAY is BGR2GRAY on encoded pixels) or
+                        hide (default: RGB+GRAY)
   --histogram           show selected histogram channels (default: False)
   --hide-histogram      start with panel hidden; H restores selected channels
                         (default: False)
+  --sharpness-history   show the live Laplacian variance graph (GUI Z)
+                        (default: False)
+  --sharpness-seconds SECONDS
+                        sharpness history duration, 1..300 seconds (default:
+                        60)
+  --sharpness-scope {active,fov}
+                        measure the active analysis area or full field (GUI N)
+                        (default: active)
+  --sharpness-position {bottom-right,bottom-left,top-left,top-right}
+                        sharpness graph corner (GUI 6) (default: top-left)
+  --sharpness-opacity PERCENT
+                        sharpness graph background coverage, 0..100 percent
+                        (GUI 4/5) (default: 76)
   --display-width DISPLAY_WIDTH
                         positive maximum displayed image width in pixels
                         (default: 960)
@@ -314,6 +353,13 @@ options:
                         (default: False)
   --format {png,jpg}    image codec: lossless png or lossy jpg (default: png)
   --quality QUALITY     JPEG quality 1..100 (PNG ignores it) (default: 95)
+  --artist ARTIST       optional image author, or empty to disable artist.txt
+                        (default: None)
+  --copyright COPYRIGHT
+                        optional image copyright notice (default: None)
+  --legacy-copyright, --no-legacy-copyright
+                        use Artist as Copyright when no independent notice is
+                        configured (default: None)
   --save-reference      save the approved full main display source as a
                         separate evidence PNG (default: False)
   --start-mode {live,review}
@@ -324,8 +370,8 @@ options:
                         separate histogram cadence (GUI X) (default: fast)
   --ev-step EV_STEP     EXP and AG keyboard step in EV, >0 and <=3 (default:
                         0.3333333333333333)
-  --aperture F          positive finite user-reported f-number (metadata
-                        only) (default: None)
+  --aperture F          positive finite user-reported f-number (metadata only)
+                        (default: None)
   --once                headless: capture and save one verified still
                         (default: False)
 ```

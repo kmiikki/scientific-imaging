@@ -14,6 +14,7 @@ import shutil
 import signal
 import sys
 import time
+import traceback
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('_full_rpi_controls', HERE/'vrecorder-le-rpi.py')
@@ -21,14 +22,17 @@ controls = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = controls
 spec.loader.exec_module(controls)
 from capture_common.files import atomic_bytes, json_bytes
+from camera_shared.terminal_output import configure_pi_logging
 from rpi_vrecorder_full.recording import CaptureSession
 from rpi_vrecorder_le.preview import Preview
+
+VERSION = "0.1.1"
 
 
 def parse_args(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if '--version' in argv:
-        print('vrecorder-full-rpi.py 0.1')
+        print(f'vrecorder-full-rpi.py {VERSION}')
         raise SystemExit(0)
     extra = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     extra.add_argument('--queue-mib', type=int, default=64)
@@ -44,6 +48,7 @@ def parse_args(argv=None):
 
 
 def run(args, *, cameras=None, factory=None):
+    configure_pi_logging(args.debug)
     still = controls.still
     cameras = still.rc.camera_rpi.discover_cameras(index=args.camera, device=args.device) if cameras is None else cameras
     if args.list_cameras:
@@ -104,7 +109,15 @@ def run(args, *, cameras=None, factory=None):
                           enabled=options['preview'], width=options['preview_width'],
                           fps=options['preview_fps'], view=view, text_style=args.text_style, headless=args.headless)
         session.open()
-        print('VRecorder Full RPi: '+camera['name']+' '+str(resolution)+' @ '+str(fps), flush=True)
+        print(f'VRecorder Full RPi {VERSION} | {camera["name"]}, {resolution[0]}x{resolution[1]} RGB888 @ {fps:g} fps', flush=True)
+        if args.verbose:
+            paths = [record['path'] for record in settings_config['sources'] + sources]
+            print('Config sources:', ', '.join(paths) or 'defaults/CLI')
+            print('Sensor mode:', json.dumps(controls.jsonable(mode)))
+            print('Stream configuration:', json.dumps(cap.actual_configuration, default=str))
+            print(f'FIFO limits: {args.queue_mib} MiB, {args.queue_frames} frames')
+        if args.debug:
+            print('Startup request metadata:', json.dumps(cap.metadata, default=str))
         print('Commands: start [NAME], stop, status, preview on/off, recording fov/roi, close', flush=True)
         auto_pending = options['auto_record']
         if auto_pending and options['duration'] is None:
@@ -205,9 +218,12 @@ def main(argv=None):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, terminate)
     try:
-        return run(parse_args(argv))
+        args = parse_args(argv)
+        return run(args)
     except Exception as exc:
         print('VRecorder Full RPi failed: '+str(exc), file=sys.stderr, flush=True)
+        if 'args' in locals() and args.debug:
+            traceback.print_exc()
         return 1
     finally:
         signal.signal(signal.SIGTERM, previous)

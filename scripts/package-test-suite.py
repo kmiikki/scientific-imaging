@@ -79,7 +79,9 @@ def install_manifest(files, platform):
         entry = row["path"]
         source_file = entry + "/meson.build" if row.get("build") == "meson" else entry
         digest = sha(files[source_file][0])
-        runtime = ("science" if windows or linux_name == "ubuntu" else
+        runtime = ("science" if windows else
+                   "system" if row.get("runtime") == "system" else
+                   "science" if linux_name == "ubuntu" else
                    "native" if row.get("build") == "meson" else
                    "rpi" if row["platforms"] == ["rpi"] else "lab314")
         commands[name] = {"entry": entry, "source_file": source_file, "source_sha256": digest, "runtime": runtime,
@@ -87,8 +89,9 @@ def install_manifest(files, platform):
                           "python_imports": row.get("python", []),
                           "required_commands": row.get("commands", []),
                           "optional_commands": row.get("optional_commands", [])}
-        if row.get("payload_files"):
-            commands[name]["payload_files"] = {p: sha(files[p][0]) for p in row["payload_files"]}
+        payload_files = (*row.get("payload_files", ()), *row.get("extra_payload_files", ()))
+        if payload_files:
+            commands[name]["payload_files"] = {p: sha(files[p][0]) for p in payload_files}
         if row.get("optional"):
             commands[name]["optional"] = True
             commands[name]["install_selector"] = "--app " + name

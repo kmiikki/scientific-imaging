@@ -2,7 +2,7 @@
 
 The optional `cam-preview` uses the vendored C++ source, the rpicam-apps
 1.12.0 Meson project and the target's libcamera. The application source
-derives from the 0.2.2 baseline. SPi ships cam-preview 0.2.3. The SPi application installer is version 1.1.1.
+derives from the 0.2.2 baseline. SPi 1.2.3 ships cam-preview 0.2.4.
 The test package has a separate content-derived package ID in `PACKAGE.json`.
 The installed payload ID identifies the source, recipe, ABI inputs and prefix.
 Record `cam-preview --version` for the actual rpicam-apps and libcamera builds
@@ -24,11 +24,11 @@ bash 01-install.sh --target "$TARGET" --all
 bash 02-diagnose.sh --target "$TARGET" --app cam-preview
 ```
 
-The standard Pi selection installs 74 commands, including the Python CSI
+The standard Pi selection installs 76 commands, including the Python CSI
 preview `campreview-rpi.py`. The camera category installs its standard subset.
 Both selections leave native build packages to the explicit opt-in.
 To include the native preview from the beginning, use the following pair
-in place of the standard install commands. This selects 75 commands on Pi.
+in place of the standard install commands. This selects 77 commands on Pi.
 The menu offers the same choice. For just the camera group plus the native
 preview, use `--category camera --with-cam-preview`.
 A missing build package may require network access and sudo for APT.
@@ -62,6 +62,11 @@ switches between fitting the whole image and filling the screen by cropping
 when aspect ratios differ. R rotates the displayed image by 180 degrees.
 The plus/minus keys select exposure and frame-rate presets, period restores
 the default manual preset, 0 enables automatic exposure and Q or Esc exits.
+Normal output shows the preview stream and key controls, with libcamera
+warnings and errors. Add `-v` or `--verbose` for configuration details or
+`--debug` for libcamera diagnostics. The numeric `-v 0` and `-v 2` forms
+remain available.
+
 Both `--vf fast` (default) and `--vf full` request the full field of view.
 `full` requests full sensor resolution. An explicit `--viewfinder-mode`
 overrides the policy. Sensor and displayed image sizes may differ. On tr2 the

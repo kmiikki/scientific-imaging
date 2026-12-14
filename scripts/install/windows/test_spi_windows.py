@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -195,6 +196,66 @@ class Lifecycle(unittest.TestCase):
         out = self.base / "data with spaces"
         self.call("run", command=[self.app, str(out)])
         self.assertEqual(out.read_text().splitlines(), [spi.sys.executable, os.getcwd()])
+
+    def test_menu_uses_installed_commands_and_returns_child_status(self):
+        (self.source / self.rel).write_text("import json, os, sys\n"
+                        "from pathlib import Path\n"
+                        "Path('args.json').write_text(json.dumps([sys.executable, *sys.argv[1:]]))\n"
+                        "raise SystemExit(4)\n")
+        self.install()
+        with patch.object(spi, "inspect", side_effect=AssertionError("menu must not hash runtime")):
+            entries = spi.menu_applications(self.root)
+        self.assertEqual(set(entries), {self.app})
+        self.assertEqual(entries[self.app]["command"], [spi.sys.executable, "-B", str(self.file)])
+        cwd = self.base / "data folder"
+        cwd.mkdir()
+        args = ["--name", "a file with spaces.png", "& literal"]
+        self.assertEqual(spi.perform("run", self.root, self.source, command=[self.app, *args], cwd=cwd), 4)
+        self.assertEqual(json.loads((cwd / "args.json").read_text()), [spi.sys.executable, *args])
+        self.assertNotEqual(Path.cwd(), cwd)
+
+    def test_write_permission_check_precedes_prerequisites(self):
+        with patch.object(spi.tempfile, "TemporaryFile", side_effect=PermissionError("denied")):
+            with self.assertRaisesRegex(PermissionError, "Write access required"):
+                self.call("install", requested=[self.app], probe=self.fail)
+            self.call("plan", requested=[self.app])
+        self.assertFalse(self.root.exists())
+
+    def test_bulk_update_adds_offline_manuals_and_removal_cleans_them(self):
+        overrides_path = self.source / spi.MANAGEMENT[1]
+        overrides = json.loads(overrides_path.read_text(encoding="utf-8"))
+        overrides_path.write_text(json.dumps({self.app: overrides[self.app]}), encoding="utf-8")
+        self.call("install")
+        entry = self.catalog["spi-docs"]
+        for asset in (entry["path"], *entry["payload_files"], *entry["extra_payload_files"]):
+            if asset == spi.MANAGEMENT[0]:
+                continue
+            dest = self.source / asset
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.suffix == ".pdf":
+                dest.write_bytes(b"%PDF-1.7\nSynthetic offline manual fixture\n")
+            else:
+                dest.write_bytes((spi.SOURCE / asset).read_bytes())
+        updated = {name: overrides[name] for name in (self.app, "spi-docs")}
+        overrides_path.write_text(json.dumps(updated), encoding="utf-8")
+        with patch.object(spi.desktop, "sync_windows") as shortcuts:
+            self.call("update", dry=True)
+            shortcuts.assert_not_called()
+            self.call("update")
+            shortcuts.assert_called_once_with(self.root, install=True)
+            with patch.dict(os.environ, {"SSH_CONNECTION": "synthetic test"}):
+                for name in ("manual", "color"):
+                    folder = self.root / "runtime"
+                    receipt = spi.read_receipt(folder, self.root)
+                    command = spi.installed_command(folder, receipt, "spi-docs")
+                    output = subprocess.check_output([*command, name], text=True)
+                    file = Path(output.strip())
+                    self.assertTrue(file.is_relative_to(self.root))
+                    self.assertTrue(file.is_file())
+                    self.assertIn(spi.launcher.VERSION, file.name)
+            self.call("remove")
+            shortcuts.assert_called_with(self.root, install=False)
+        self.assertFalse((self.root / "runtime/docs/manuals").exists())
 
     def test_reparse_refusal(self):
         self.install()

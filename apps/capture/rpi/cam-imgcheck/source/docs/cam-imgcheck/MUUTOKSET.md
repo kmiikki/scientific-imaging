@@ -1,5 +1,11 @@
 # Cam-imgcheck version history
 
+## SPi 0.3.0
+
+- Add optional live Laplacian variance history with full-field and active-ROI
+  sampling, a 60 s default rolling window and a resettable maximum.
+- Add standard normal, verbose and debug terminal output levels.
+
 ## SPi 0.2.0 · PENDING ACCEPTANCE
 
 - LIVE FAST starts by default. X toggles verified main and lores, and the footer

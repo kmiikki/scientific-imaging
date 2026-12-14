@@ -19,6 +19,8 @@ bundled local modules from external dependencies. The optional native Pi preview
 | Component | Command / location | Interpreter / implementation |
 |---|---|---|
 | General application, Ubuntu | `/opt/sci/bin/<application>` | existing Science installation's `envs/science/bin/python3` |
+| Scientific Imaging launcher | `/opt/sci/bin/spi` | `/usr/bin/python3` |
+| Offline manuals | `/opt/sci/bin/spi-docs` | `/usr/bin/python3` |
 | General application, Pi | `/opt/sci/bin/<application>` | `/opt/lab314/bin/python3` |
 | Pi camera application | `/opt/sci/bin-rpi/<application>` | `/opt/rpi/bin/python3` |
 | Optional C++ preview | `/opt/sci/bin-rpi/cam-preview` | ELF built on the target using Meson/Ninja |
@@ -53,7 +55,7 @@ On Raspberry Pi OS Trixie:
 
 ```sh
 cd scientific-imaging
-sudo ./install.sh
+./install.sh
 ./install.sh --all --plan
 sudo ./install.sh --all
 ```
@@ -61,8 +63,8 @@ sudo ./install.sh --all
 Each operation opens a menu when run from a terminal without a selection.
 The menu shows both versions, platform, prefix and application counts. Choose
 all, a category, individual commands, or the application and installation
-status list. Install, update and removal show a read-only plan before applying
-the selection. Answer `y` to apply, `r` to return, or press Enter to cancel.
+status list. Use `P` to switch to read-only planning. Install, update and
+removal show a plan before applying the selection. Answer `y` to apply, `r` to return, or press Enter to cancel.
 Diagnostics check the selected commands immediately. In automation, supply
 `--all`, `--category CATEGORY`, or one or more `--app NAME` arguments. An
 explicit selection does not prompt.
@@ -93,7 +95,7 @@ Entry points, application-native executables and the separate Cam-imgcheck
 bundle keep independent payload files. Treat managed releases as immutable and
 use the installer to apply changes. [Phase 1 measurements](../testing/PHASE_1_ACCEPTANCE.md)
 
-On Pi, the default menu choice and `--all` select the 74 standard commands. The camera category selects its standard subset. To add the native preview, use `--with-cam-preview` with `--all` or `--category camera`, choose the corresponding menu item, or install it separately with `--app cam-preview`. The installer reports unsupported commands
+On Pi, the default menu choice and `--all` select the 76 standard commands. The camera category selects its standard subset. To add the native preview, use `--with-cam-preview` with `--all` or `--category camera`, choose the corresponding menu item, or install it separately with `--app cam-preview`. The installer reports unsupported commands
 separately from supported commands whose prerequisites are missing. It processes
 independent commands after a dependency, verification or native build failure.
 
@@ -122,6 +124,55 @@ native payloads and filesystem overhead are reported separately or excluded
 from the estimate. Python staging uses writable RAM storage. Where `/dev/shm`
 and `/tmp` are unsuitable, set `TMPDIR` to a writable tmpfs.
 
+## Launch installed applications
+
+Open `spi` from your measurement directory. The menu groups the compatible
+commands installed in this prefix. Use `a` to list them, `s` to search by name,
+title or description, `w` to show the working directory, and `c` to change it
+for this menu session. Choose an application to view its description and
+version, then enter arguments or press Enter to launch it. Quote argument
+values containing spaces. Press `0` to exit. The menu displays the managed
+command and returns after the application exits.
+
+```sh
+spi --list
+spi --search timelapse
+spi --info roi-info.py
+spi --cwd "/path/to/measurement folder" run roi-info.py --help
+roiapps.py
+```
+
+The launcher uses the managed command's interpreter. Direct application
+commands continue to run independently. On a custom prefix, the full path
+to its `bin/spi` selects that prefix automatically. Linux operators can
+also use `spi --target ABSOLUTE_PREFIX --list`. This interface follows the
+numbered categories and return-to-menu navigation of Kim Miikki's original
+camera menu and Kim Miikki and Alp Karakoc's original ROI menu.
+
+[Historical camera menu](https://github.com/kmiikki/rpi-camera/blob/master/python/camapps.py) · [Historical ROI menu](https://github.com/kmiikki/rpi-camera/blob/master/python/roiapps.py)
+
+## Read the offline manuals
+
+The standard installation places both versioned PDFs in the managed
+`spi-docs` payload. Launch the guides from **Measurement and Resource Tools**
+in `spi`, or use these commands.
+
+```sh
+spi-docs manual
+spi-docs color
+spi-docs --help
+```
+
+The launcher opens the default PDF viewer on a desktop. It prints the
+absolute PDF path in SSH or headless sessions and when the system has no
+working opener. Reading the PDFs works from an ordinary account offline.
+For the default `/opt/sci` installation on a system with a desktop
+applications directory, the menu also offers **Scientific Imaging User Guide**
+and **Scientific Imaging Color Calibration Guide**. A custom installation
+supports the same commands from its `bin` directory. Standard updates refresh
+the versioned manuals, and removal of `spi-docs` uninstalls its PDFs and
+managed desktop launchers.
+
 ## Diagnose, update and remove
 
 ```sh
@@ -135,6 +186,8 @@ For these lifecycle commands, `--all` reads the managed ownership records at
 the selected prefix. On Pi, bulk diagnostics also report the native preview
 when it is absent or a previous build failed. Updates preserve the installed selection and use the
 recorded Ubuntu interpreter unless an explicit `--science-root` is given.
+A suite update adds the launcher and installed manuals to older managed
+installations. Updating one named application keeps that selection.
 `KEEP` means the existing payload identity and verification checks match.
 Diagnostics report the manifest-verified payload, interpreter, command,
 effective PATH lookup, runtime prerequisites and known limits. Camera and

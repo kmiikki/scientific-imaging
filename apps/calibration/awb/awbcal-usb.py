@@ -134,9 +134,15 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+
+_USB_HELPERS = Path(__file__).resolve().parents[2] / "capture" / "usb"
+if str(_USB_HELPERS) not in sys.path:
+    sys.path.insert(0, str(_USB_HELPERS))
+from camera_shared.terminal_output import resolve_output_level
 
 # Suppress a harmless GTK/ATK accessibility bridge warning that can appear
 # when OpenCV HighGUI creates the preview window on some Linux desktops.
@@ -150,7 +156,7 @@ import numpy as np
 from scipy.stats import norm, t as student_t
 
 
-VERSION = "0.18"
+VERSION = "0.18.1"
 
 ROI_MODES: list[tuple[int, int] | None] = [
     (320, 240),
@@ -511,7 +517,8 @@ def parse_args() -> argparse.Namespace:
         version=f"%(prog)s {VERSION}",
     )
 
-    return parser.parse_args()
+    parser.add_argument("--debug", action="store_true", help="include verbose output, backend information and tracebacks")
+    return resolve_output_level(parser.parse_args())
 
 
 
@@ -3170,6 +3177,8 @@ def create_run_directory(
 
 def main() -> int:
     args = parse_args()
+    if args.debug:
+        print("Backend:", "DirectShow" if sys.platform == "win32" else "V4L2")
 
     cap: cv2.VideoCapture | None = None
 
@@ -4197,6 +4206,8 @@ def main() -> int:
 
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
+        if args.debug:
+            traceback.print_exc()
         return 1
 
     finally:

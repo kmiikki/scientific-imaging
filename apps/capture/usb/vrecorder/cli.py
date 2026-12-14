@@ -8,10 +8,12 @@ import shutil
 import signal
 import sys
 import threading
+import traceback
 
 from camera_shared import camera_common as common
 from camera_shared.backends.usb import camera_usb as usb
 from camera_shared.backends.usb.controls import CameraControls
+from camera_shared.terminal_output import add_output_arguments, resolve_output_level
 from capture_common.clock import SessionClock
 from capture_common.files import atomic_bytes, json_bytes
 from capture_common.logfile import Reporter
@@ -24,6 +26,7 @@ from .runtime import command, extract_pts, record
 def parser():
     p = argparse.ArgumentParser(description='Single fixed-FPS Linux/V4L2 recording (FFV1/MKV, full frame).')
     p.add_argument('--version', action='version', version=__version__)
+    add_output_arguments(p)
     p.add_argument('-i', '--interactive', action='store_true', help='select camera and exact advertised mode')
     p.add_argument('--device')
     p.add_argument('--camera-key', help='VID:PID')
@@ -76,7 +79,7 @@ def keyboard(stop, done):
 
 
 def main(argv=None):
-    args = parser().parse_args(argv)
+    args = resolve_output_level(parser().parse_args(argv))
     report = Reporter(absolute=args.absolute_paths)
     guard = threading.Lock()
     def log(text):
@@ -98,10 +101,11 @@ def main(argv=None):
         camera = select_camera(usb.discover_cameras(), device=args.device, key=args.camera_key,
                                serial=args.serial, interactive=args.interactive, write=log)
         settings, sources = load_settings(camera, args)
-        for source in sources:
-            log('Config: ' + str(source))
-        if not sources:
-            log('Config: shared defaults + CLI')
+        if args.verbose:
+            log('Config sources: ' + (', '.join(map(str, sources)) or 'shared defaults + CLI'))
+            log('Resolved settings: ' + str(settings))
+        if args.debug:
+            log('Backend: Linux V4L2/FFmpeg')
         mode = select_mode(usb.get_modes(camera), settings, interactive=args.interactive, write=log)
         adapter = CameraControls(camera, None, True, fixed_fps=True)
         pairs = prepare_controls(adapter, settings, mode[3])
@@ -184,6 +188,8 @@ def main(argv=None):
     except (Exception, KeyboardInterrupt) as exc:
         message = report.clean(exc) if not isinstance(exc, KeyboardInterrupt) else 'Interrupted before recording started'
         log('ERROR: ' + (str(exc) if not isinstance(exc, KeyboardInterrupt) else message))
+        if args.debug and not isinstance(exc, KeyboardInterrupt):
+            traceback.print_exc()
         if metadata is not None:
             metadata['session'].update(status='failed', error=message)
         exit_code = 1

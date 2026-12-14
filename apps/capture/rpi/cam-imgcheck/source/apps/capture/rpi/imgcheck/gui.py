@@ -16,6 +16,7 @@ from camera_shared.camera_preview import (
 from . import ISP_NAMES, VERSION
 from .regions import stream_rect
 from .review import analyze_patch, set_isp
+from .sharpness_history import SharpnessHistory, draw_history
 
 TITLE = f'cam-imgcheck {VERSION}'
 KEY_GUIDE = (
@@ -26,7 +27,9 @@ KEY_GUIDE = (
     ('View and analysis', (
         ('R', 'Rotate CW'), ('U', 'ROI source'), ('V', 'ROI view'), ('O', 'Reset'), ('B', 'Full field'),
         ('Mouse drag', 'Manual ROI'), ('T', 'Analysis'), ('H', 'Histogram'), ('J', 'Channels'),
-        ('D', 'Histogram background'), ('Y', 'Corner'), ('7 / 8', 'Opacity'),
+        ('D', 'Histogram background'), ('Y', 'Histogram corner'), ('7 / 8', 'Histogram opacity'),
+        ('Z', 'Sharpness history'), ('N', 'Sharpness area'), ('6', 'Sharpness corner'),
+        ('4 / 5', 'Sharpness opacity'), ('Backspace', 'Reset sharpness history'),
     )),
     ('Camera controls', (
         ('+ / -', 'Exposure'), ('E', 'Exact shutter'), ('1 / 2', 'Gain'), ('G', 'Exact gain'),
@@ -109,10 +112,11 @@ def histogram(display, metrics, mode, background, opacity, position):
     cv2.putText(ink,mode,(2,11),cv2.FONT_HERSHEY_SIMPLEX,.35,(255,255,255),1,cv2.LINE_8)
     painted=np.any(ink!=0,axis=2)
     inset[painted]=ink[painted]
+    return height
 
 
 def render(shot, region, roi_view, hist, metrics, status, args, *, mode='REVIEW', fps=None, selected_isp=None,
-           viewport=(1120, 660), page=0, requested=None):
+           viewport=(1120, 660), page=0, requested=None, sharpness=None):
     view = region if roi_view else None
     xywh = view.xywh if view else (0,0,*region.size)
     w,h = xywh[2:]
@@ -191,8 +195,14 @@ def render(shot, region, roi_view, hist, metrics, status, args, *, mode='REVIEW'
         cv2.rectangle(display,first,last,(255,255,0) if region.source=='json' else (0,255,0),1)
     display=rotate_image(display,args.rotate)
     hist_mode = 'RGB+GRAY' if hist is True else hist
+    hist_height = 0
     if metrics is not None and hist_mode and hist_mode!='off':
-        histogram(display,metrics,hist_mode,args.hist_background,args.hist_opacity,args.hist_position)
+        hist_height = histogram(display,metrics,hist_mode,args.hist_background,args.hist_opacity,args.hist_position)
+    if sharpness is not None:
+        inset_offset = hist_height if args.sharpness_position == args.hist_position else 0
+        draw_history(display, sharpness, active_roi=region.source != 'fov',
+                     corner=args.sharpness_position, opacity=args.sharpness_opacity,
+                     inset_offset=inset_offset or 0)
     return with_footer(display, panels, panel_w), mapping
 
 
@@ -446,6 +456,8 @@ def run_gui(session):
     if args.hide_histogram:
         hist='off'
     roi_view=args.view=='roi'
+    sharpness_scope=args.sharpness_scope
+    sharpness=SharpnessHistory(args.sharpness_seconds, sharpness_scope) if args.sharpness_history else None
     shown=mapping=anchor=mouse_rect=None
     pending=None
     reference_action=None
@@ -526,7 +538,9 @@ def run_gui(session):
                         elif action=='save':
                             status=f'Saved {result[0]}'
                             saved_until=perf_counter_ns()+2_000_000_000
-                            print(status,json.dumps(result[1]),flush=True)
+                            print(status, flush=True)
+                            if args.verbose:
+                                print('Save timing (ns):', json.dumps(result[1]), flush=True)
                         elif action=='region':
                             status='AF region request updated'
                     except (ValueError,RuntimeError,OSError,cv2.error,KeyError) as exc:
@@ -549,12 +563,18 @@ def run_gui(session):
                         break
                     cv2.waitKey(15)
                     continue
+                if sharpness is not None and mode == 'LIVE':
+                    sample_time = perf_counter_ns()
+                    if fresh in ('preview', 'tune'):
+                        sharpness.observe(shown, regions.active, sample_time)
+                    dirty |= sharpness.advance(sample_time)
                 if dirty:
                     t=perf_counter_ns()
                     if shown is not None:
                         canvas,mapping=render(shown,regions.active,roi_view,hist,metrics,
                             error_notice or status,args,mode=mode,selected_isp=isp,
-                            fps=fps if mode=='LIVE' else None,viewport=viewport,page=page,requested=requested)
+                            fps=fps if mode=='LIVE' else None,viewport=viewport,page=page,requested=requested,
+                            sharpness=sharpness)
                     else:
                         size=regions.active.xywh[2:] if roi_view else regions.size
                         w,h=size[::-1] if args.rotate in (90,270) else size
@@ -597,7 +617,8 @@ def run_gui(session):
                         preview_stream=shown.camera_record.get('pixel_source','main'))
                 elif fresh in ('still','new-save'):
                     shown.timing.update(display_ns=display_ns,gui_event_ns=now-t,cycle_ns=now-started)
-                    print('still timing_ns',json.dumps(shown.timing),flush=True)
+                    if args.verbose:
+                        print('Still timing (ns):', json.dumps(shown.timing), flush=True)
                     if fresh=='new-save':
                         status='SAVING'
                         dirty=True
@@ -714,6 +735,7 @@ def run_gui(session):
                         if mode=='REFERENCE' and key not in ('l',' ','\r','\n','s'):
                             continue
                         if key in ('u','o','b','mouse'):
+                            previous_region=regions.active
                             if key=='mouse':
                                 regions.draw(payload)
                             elif key=='u':
@@ -723,6 +745,8 @@ def run_gui(session):
                                 roi_view=args.view=='roi'
                             else:
                                 regions.select('fov')
+                            if sharpness is not None and regions.active != previous_region:
+                                sharpness.reset()
                             if regions.active.source=='fov':
                                 roi_view=False
                             if shown:
@@ -746,6 +770,8 @@ def run_gui(session):
                             error_notice=''
                         elif key=='x':
                             args.preview_mode='fast' if args.preview_mode=='verified' else 'verified'
+                            if sharpness is not None:
+                                sharpness.reset()
                             if mode=='LIVE':
                                 shown=mapping=None
                                 display_times.clear()
@@ -758,6 +784,19 @@ def run_gui(session):
                             if regions.active.source=='fov':
                                 raise ValueError('ROI view requires an active ROI')
                             roi_view=not roi_view
+                        elif key=='z':
+                            sharpness=(SharpnessHistory(args.sharpness_seconds, sharpness_scope)
+                                       if sharpness is None else None)
+                        elif key=='n':
+                            sharpness_scope='fov' if sharpness_scope=='active' else 'active'
+                            if sharpness is not None:
+                                sharpness=SharpnessHistory(args.sharpness_seconds, sharpness_scope)
+                        elif key=='6':
+                            args.sharpness_position=CORNERS[(CORNERS.index(args.sharpness_position)+1)%len(CORNERS)]
+                        elif key in ('4','5'):
+                            args.sharpness_opacity=max(0,min(100,args.sharpness_opacity+(5 if key=='5' else -5)))
+                        elif key in ('\b','\x7f') and sharpness is not None:
+                            sharpness.reset()
                         elif key=='h':
                             hist=channels if hist=='off' else 'off'
                         elif key=='j':
@@ -838,7 +877,7 @@ def run_gui(session):
             cv2.destroyWindow(TITLE)
         except cv2.error:
             pass  # Window manager already destroyed the native window.
-        if hasattr(session,'preview_timing'):
+        if args.verbose and hasattr(session, 'preview_timing'):
             print('Last displayed LIVE timing',json.dumps(session.preview_timing),flush=True)
 
 

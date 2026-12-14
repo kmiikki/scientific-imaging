@@ -3,13 +3,13 @@
 Tools for scientific camera capture, calibration, region-of-interest selection,
 image analysis, perspective geometry and video workflows.
 
-**Scientific Imaging 1.2.2**
+**Scientific Imaging 1.2.3**
 
-[Changelog](CHANGELOG.md) · [Raspberry Pi timelapse guide](apps/capture/rpi/rpi_timelapse/README.md) · [1.2.2 verification](docs/testing/RELEASE_1_2_2.md)
+[Changelog](CHANGELOG.md) · [Deployment and verification](docs/testing/RELEASE_1_2_3.md)
 
 ## Applications and platforms
 
-The final test catalog contains 79 commands. Raspberry Pi OS selects 74 plus the optional native preview. Ubuntu selects 65 and Windows selects 61. [Versions and changes](docs/installation/APPLICATION_VERSIONS.md) · [Pre-release verification and scientific contracts](docs/testing/PRE_RELEASE.md)
+The release catalog contains 81 commands. Raspberry Pi OS selects 76 plus the optional native preview. Ubuntu selects 67 and Windows selects 63. [Versions and changes](docs/installation/APPLICATION_VERSIONS.md) · [Pre-release verification and scientific contracts](docs/testing/PRE_RELEASE.md)
 
 - [USB camera suite](apps/capture/usb/README.md): still capture, timelapse,
   VRECORDER Full and Light Edition, playback and shared camera/scheduling tools.
@@ -25,17 +25,28 @@ The final test catalog contains 79 commands. Raspberry Pi OS selects 74 plus the
 
 Raspberry Pi OS Trixie ARM64 and Ubuntu use the shell installer. Windows x64 uses the PowerShell installer with the existing Scientific Python environment. The platform matrix distinguishes installer selection from measured hardware behavior. [Platform matrix](docs/installation/PLATFORM_MATRIX.md) · [Windows installation](docs/installation/WINDOWS_INSTALLATION.md) · [Physical pilot](docs/testing/MULTIPLATFORM_PILOT.md)
 
+## Documentation
+
+- [Scientific Imaging 1.2.3 User Guide (PDF)](docs/manuals/Scientific_Imaging_1.2.3_User_Guide.pdf)
+- [Scientific Imaging 1.2.3 Color Calibration Guide (PDF)](docs/manuals/Scientific_Imaging_1.2.3_Color_Calibration_Guide.pdf)
+
+Standard installations include both PDFs for offline use. Open them from the
+Scientific Imaging desktop shortcuts or run `spi-docs manual`, `spi-docs color`
+or `spi-docs --help`. On Windows use the managed `spi-docs.ps1` wrapper. SSH and
+headless sessions display the local document path. The default PDF viewer opens
+the guides on desktops.
+
 ## Installation and requirements
 
 Start from the root of a reviewed local checkout or extracted source release.
-On Raspberry Pi OS Trixie, open the installer and accept the default to select
-the standard applications.
+On Raspberry Pi OS Trixie, open the installer as an ordinary user to browse
+the available applications and preview the standard installation.
 On Ubuntu, supply the verified existing Scientific Python root as
 `--science-root /absolute/science-root` when running under sudo.
 
 ```sh
 cd scientific-imaging
-sudo ./install.sh
+./install.sh
 ```
 
 For unattended setup, use the same reviewed source and run the plan first.
@@ -50,6 +61,9 @@ Run `sudo ./update.sh` from the new source checkout to update the installed
 selection, or `sudo ./remove.sh` to review and remove managed applications.
 Run `./diagnose.sh` to choose which installed applications to check. Each
 menu offers application status and selection by category or command.
+Write operations on a system target prompt for an elevated invocation before
+preparing payloads. Normal launcher and documentation use requires ordinary
+user privileges.
 
 The Pi uses `/opt/lab314` for general applications and `/opt/rpi` for CSI
 applications. Ubuntu uses an existing Scientific Python `science` environment.
@@ -71,10 +85,14 @@ Do not set a permanent global `PYTHONPATH` to a personal checkout.
 
 ## Usage, testing and limitations
 
-For applications that expose output levels, SPi uses normal output for active
-settings, controls, results, warnings and errors. Verbose adds configuration,
-and debug adds technical diagnostics and backend logs. Phase 1 applies this
-convention to [Camera RPi](apps/capture/rpi/rpi_still/README.md#terminal-output).
+Run `spi` to browse the installed applications, choose a working directory
+and launch a command with optional arguments. On Windows open the installed
+`spi.ps1` without arguments. Direct application commands are also available.
+
+Camera commands use normal output for settings, controls, results, warnings
+and errors. Use `--verbose` for configuration and timings or `--debug` for
+backend diagnostics where supported. The [Cam-imgcheck guide](docs/cam-imgcheck/README.md)
+covers its independent camera histogram and focus graph controls.
 
 The [VRECORDER variants](docs/architecture/VRECORDER_LIGHT_EDITIONS.md) guide
 compares capture backends, controls, preview, ROI and timestamp/integrity coverage.

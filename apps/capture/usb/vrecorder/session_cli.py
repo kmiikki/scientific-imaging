@@ -8,8 +8,10 @@ import shlex
 import signal
 import sys
 import time
+import traceback
 
 from camera_shared.backends.usb import camera_usb as usb
+from camera_shared.terminal_output import resolve_output_level
 from capture_common.values import number
 from .spatial import add_spatial_arguments
 from .readiness import Readiness,add_readiness_arguments
@@ -114,10 +116,17 @@ def configure(args):
     print(f'STORAGE {a.storage_backend}; no automatic fallback')
     print(f'SOURCE {a.width}x{a.height} {getattr(a,"fourcc","MJPG")} @{a.fps:g} fps')
     print(f'PREVIEW {a.preview}, {a.preview_fps} fps, width {a.preview_width}, {a.preview_mode}; headless={args.headless}')
-    print(f'RECORDING {a.recording_mode.upper()} | ROI {roi.status}')
+    print(f'RECORDING {a.recording_mode.upper()} | ROI {roi.status if roi.data else "none"}')
     print('MOTION:',getattr(args,'motion_detectors',None) or 'unconfigured','| PROGRAM: manual startup')
-    for record in args.config_provenance['files']:print('Config:',record['path'],'[legacy]' if record['legacy'] else '')
-    if roi.reason:print('ROI:',roi.status,roi.reason)
+    if args.verbose:
+        for record in args.config_provenance['files']:
+            print('Config:', record['path'], '[legacy]' if record['legacy'] else '')
+        if not args.synthetic:
+            print('Resolved settings:', settings)
+    if roi.reason and roi.status != 'NOT_FOUND':
+        print('WARNING: ROI:', roi.status, roi.reason, file=sys.stderr)
+    if args.debug:
+        print(f'Backend: Linux {"synthetic" if args.synthetic else "V4L2"}/FFmpeg; input {a.input_format}')
     return a,duration
 
 
@@ -276,7 +285,7 @@ def run_ui(session,args,duration):
 
 
 def main(argv=None):
-    args=parser().parse_args(argv);session=None;failure=None;old={}
+    args=resolve_output_level(parser().parse_args(argv));session=None;failure=None;old={}
     normal_stop = False
     try:
         if not sys.platform.startswith('linux'):raise ValueError('This capture application supports Linux/V4L2; Windows shared code is unchanged')
@@ -299,6 +308,8 @@ def main(argv=None):
         if not isinstance(exc, Exception):
             raise
         print('ERROR:',failure,file=sys.stderr,flush=True)
+        if args.debug:
+            traceback.print_exc()
     finally:
         if session is not None:
             try:session.close(normal_stop=normal_stop)

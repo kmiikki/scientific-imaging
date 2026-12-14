@@ -175,7 +175,7 @@ class NativeLifecycle(unittest.TestCase):
         camera = self.root/'libcamera.so.0.6'
         camera.write_bytes(b'library')
         mapped = f'librpicam_app.so.1 => {local} (0xff)\nlibcamera.so.0.6 => {camera} (0xfe)\n'
-        output = 'rpicam-apps build: v1.12.0\nrpicam-apps capabilites: egl:1 qt:0 drm:1\nlibcamera build: x\ncam-preview version: 0.2.3'
+        output = 'rpicam-apps build: v1.12.0\nrpicam-apps capabilites: egl:1 qt:0 drm:1\nlibcamera build: x\ncam-preview version: ' + apps.catalog()['cam-preview']['version']
         def run(argv, **kwargs):
             self.assertEqual(kwargs['user'], 65534)
             self.assertEqual(kwargs['extra_groups'], [])

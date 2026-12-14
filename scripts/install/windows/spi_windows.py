@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager, ExitStack
 import hashlib
 import importlib
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -10,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 
 SOURCE = Path(__file__).resolve().parents[3]
 MANAGER = "scientific-imaging-windows-v1"
@@ -30,8 +32,16 @@ RETIRED_COMMANDS = frozenset({
     "xy-sgraph.py",
 })
 RECEIPT = ".spi-manifest.json"
+LAUNCHER = "scripts/install/spi_launcher.py"
+DESKTOP = "scripts/install/spi_desktop.py"
 MANAGEMENT = ("scripts/install/app-catalog.json", "scripts/install/windows/windows-catalog.json",
-              "scripts/install/windows/spi_windows.py", "scripts/install/windows/spi.ps1")
+              "scripts/install/windows/spi_windows.py", "scripts/install/windows/spi.ps1", LAUNCHER, DESKTOP)
+spec = importlib.util.spec_from_file_location("spi_launcher", SOURCE / LAUNCHER)
+launcher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launcher)
+spec = importlib.util.spec_from_file_location("spi_desktop", SOURCE / DESKTOP)
+desktop = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(desktop)
 
 
 def digest(data):
@@ -63,7 +73,7 @@ def source_map(source, entries):
     """Keep dynamic imports in the original layout. Share one library per installation."""
     names = set(MANAGEMENT) | {r["path"] for r in entries.values()}
     for row in entries.values():
-        for name in row.get("payload_files", []):
+        for name in (*row.get("payload_files", ()), *row.get("extra_payload_files", ())):
             path = PurePosixPath(name)
             if (path.is_absolute() or ".." in path.parts or path.as_posix() != name
                     or "\\" in name or PureWindowsPath(name).drive):
@@ -106,7 +116,7 @@ def manifest(source, root, entries, selection):
     return body
 
 
-def inspect(folder, root, *, partial=False):
+def read_receipt(folder, root):
     safe_path(folder)
     marker = folder / RECEIPT
     safe_path(marker)
@@ -116,6 +126,12 @@ def inspect(folder, root, *, partial=False):
     if (check["manager"] != MANAGER or check["target"] != str(root)
             or digest(encoded(check)) != claimed):
         raise ValueError(f"Unrecognized or invalid SPi manifest in {folder}")
+    return record
+
+
+def inspect(folder, root, *, partial=False):
+    record = read_receipt(folder, root)
+    marker = folder / RECEIPT
     found = {}
     directories = []
     known_dirs = {p.as_posix() for name in record["files"] for p in Path(name).parents}
@@ -277,7 +293,48 @@ def dependencies(entries):
         raise ValueError("\n".join(problems))
 
 
-def perform(action, root, source, requested=(), dry=False, command=(), probe=dependencies):
+def require_write_access(root):
+    directory = root if root.is_dir() else root.parent
+    try:
+        # Windows access() tests read-only attributes and cannot check ACLs.
+        # An immediately closed delete-on-close file tests actual creation rights.
+        with tempfile.TemporaryFile(dir=directory, prefix=".spi-permissions-"):
+            pass
+    except PermissionError as error:
+        raise PermissionError(f"Write access required for {directory}. Select a writable --target "
+                              "or use an account with permission for this installation. "
+                              "Use plan for read-only inspection.") from error
+
+
+def installed_command(current, receipt, name):
+    return [sys.executable, "-B", str(current / receipt["commands"][name])]
+
+
+def menu_applications(root):
+    safe_path(root)
+    root = root.resolve()
+    current = root / "runtime"
+    with lock(root):
+        recover(root, apply=False)
+        if not current.exists():
+            raise ValueError("Installation not found")
+        receipt = read_receipt(current, root)
+        if os.path.normcase(receipt["python"]) != os.path.normcase(sys.executable):
+            raise ValueError("Select the installed Scientific Python interpreter: " + receipt["python"])
+        compatible = catalog(current)
+        installed = {}
+        for name, path in receipt["commands"].items():
+            entry = compatible.get(name)
+            if not entry or path != entry["path"]:
+                continue
+            safe_path(current / path)
+            if (current / path).is_file():
+                installed[name] = dict(entry, command=installed_command(current, receipt, name),
+                                       installed=receipt["files"][path])
+        return installed
+
+
+def perform(action, root, source, requested=(), dry=False, command=(), probe=dependencies, *, cwd=None):
     safe_path(root)
     root = root.resolve()
     interpreter_root = Path(sys.prefix).resolve()
@@ -294,6 +351,8 @@ def perform(action, root, source, requested=(), dry=False, command=(), probe=dep
     mutate = action in ("install", "update", "reinstall", "remove") and not dry
     with ExitStack() as management:
         management.enter_context(lock(root))
+        if mutate and (action != "remove" or root.exists()):
+            require_write_access(root)
         recover(root, apply=mutate)
         old = None
         if current.exists():
@@ -302,8 +361,10 @@ def perform(action, root, source, requested=(), dry=False, command=(), probe=dep
             with runtime_lease(current, shared=False):
                 pass
         if action == "remove":
-            if old and mutate:
-                remove_runtime(current, root)
+            if mutate:
+                if old:
+                    remove_runtime(current, root)
+                desktop.sync_windows(root, install=False)
             print("REMOVE" if old else "ABSENT", current)
             return 0
         if action in ("diagnose", "run", "update", "reinstall") and not old:
@@ -343,16 +404,16 @@ def perform(action, root, source, requested=(), dry=False, command=(), probe=dep
         if action == "run":
             if not command or command[0] not in old["commands"]:
                 raise ValueError("Select an installed command using run NAME [arguments]")
-            if Path.cwd().resolve().is_relative_to(current):
+            if (cwd or Path.cwd()).resolve().is_relative_to(current):
                 raise ValueError("Start in a separate data directory")
             env = os.environ.copy()
             folders = sorted({str((current / path).parent) for path in old["commands"].values()})
             env["PATH"] = os.pathsep.join(folders + [env["PATH"]])
             env["PYTHONDONTWRITEBYTECODE"] = "1"
-            script = current / old["commands"][command[0]]
+            invocation = installed_command(current, old, command[0])
             with runtime_lease(current, shared=True):
                 management.close()
-                return subprocess.run([sys.executable, "-B", str(script), *command[1:]], env=env).returncode
+                return subprocess.run([*invocation, *command[1:]], env=env, cwd=cwd).returncode
         print("Python", sys.executable, sys.version.split()[0])
         print("Windows commands", ", ".join(sorted(names)))
         probe(selected)
@@ -362,6 +423,8 @@ def perform(action, root, source, requested=(), dry=False, command=(), probe=dep
         new = manifest(source, root, selected, selection)
         print("Payload SHA-256", new["version"], "files", len(new["files"]))
         if old == new and action != "reinstall":
+            if mutate and "spi-docs" in old["commands"]:
+                desktop.sync_windows(root, install=True)
             print("KEEP", current)
             return 0
         if not mutate:
@@ -383,14 +446,22 @@ def perform(action, root, source, requested=(), dry=False, command=(), probe=dep
             raise
         if old:
             purge(previous, root)
+        if "spi-docs" in new["commands"]:
+            desktop.sync_windows(root, install=True)
+        elif old and "spi-docs" in old["commands"]:
+            desktop.sync_windows(root, install=False)
         print("INSTALLED", current)
         return 0
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", type=Path, default=Path(os.environ.get("LOCALAPPDATA", ".")) / "ScientificImaging")
-    commands = parser.add_subparsers(dest="action", required=True)
+    default = Path(os.environ.get("LOCALAPPDATA", ".")) / "ScientificImaging"
+    if SOURCE.name == "runtime" and (SOURCE / RECEIPT).is_file():
+        default = SOURCE.parent
+    parser.add_argument("--target", type=Path, default=default)
+    parser.add_argument("--version", action="version", version=f"SPi Windows installer {launcher.VERSION}")
+    commands = parser.add_subparsers(dest="action")
     for action in ("plan", "install", "update", "reinstall", "repair", "diagnose", "list", "remove", "run"):
         sub = commands.add_parser(action)
         if action in ("install", "plan", "update", "reinstall", "repair"):
@@ -399,9 +470,22 @@ def main(argv=None):
             sub.add_argument("--plan", action="store_true")
         if action == "run":
             sub.add_argument("command", nargs=argparse.REMAINDER)
+    launcher.add_arguments(commands.add_parser("menu", help="open the Scientific Imaging application launcher"))
+    argv = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(argv)
     if os.name != "nt":
         parser.error("The Windows installer requires Windows")
+    if args.action is None:
+        args = parser.parse_args([*argv, "menu"])
+    if args.action == "run" and args.command and args.command[0] == "spi":
+        if "spi" not in menu_applications(args.target):
+            raise ValueError("Select an installed command using run NAME [arguments]")
+        args = parser.parse_args(["--target", str(args.target), "menu", *args.command[1:]])
+    if args.action == "menu":
+        def run(name, invocation, arguments, cwd):
+            return perform("run", args.target, SOURCE, command=[name, *arguments], cwd=cwd)
+
+        return launcher.dispatch(args, lambda: menu_applications(args.target), run)
     action = "reinstall" if args.action == "repair" else args.action
     return perform(action, args.target, SOURCE, getattr(args, "app", ()),
                    getattr(args, "plan", False), getattr(args, "command", ()))

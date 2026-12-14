@@ -9,18 +9,22 @@ import shutil
 import signal
 import sys
 import threading
+import traceback
 import time
 
 from camera_shared.backends.usb import camera_usb, camera_usb_windows as windows
 from camera_shared.config_discovery import camera_tree
+from camera_shared.terminal_output import add_output_arguments, resolve_output_level
 from capture_common.prompts import Prompts, choose_index
-from . import video_config
+from . import LE_VERSION, video_config
 from .config import load_settings
 from .le import Recorder, select_advertised_mode, validate_exposure
 
 
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description='VRECORDER Light Edition (Windows DirectShow / Linux V4L2): FOV preview and exact FOV/ROI recording.')
+    parser.add_argument('--version', action='version', version=f'vrecorder_le.py {LE_VERSION}')
+    add_output_arguments(parser)
     parser.add_argument('-i', '--interactive', action='store_true', help='Select camera and mode interactively')
     parser.add_argument('--config', help='camera.json overlay (GP/P/WD discovery otherwise)')
     parser.add_argument('--video-config', help='Existing video.json overlay; recording core fields only')
@@ -48,7 +52,7 @@ def arguments(argv=None):
     parser.add_argument('--gain', type=int, help='Linux native gain units')
     parser.add_argument('--ct', type=int, help='Linux white balance temperature K')
     parser.add_argument('--auto-wb', action='store_true', help='Linux automatic white balance')
-    return parser.parse_args(argv)
+    return resolve_output_level(parser.parse_args(argv))
 
 
 def choose_mode(modes, settings, *, interactive=False):
@@ -150,7 +154,14 @@ def prepare(args):
                         headless=args.headless, backend='v4l2' if linux else 'dshow', control_adapter=control_adapter)
     recorder.config_provenance = {'files': camera_records + app_records, 'cli_overrides':
                                  {k: str(v) for k, v in vars(args).items() if v is not None and not k.startswith('_')}}
-    print('Config: ' + ', '.join(r['path'] for r in camera_records + app_records) if camera_records + app_records else 'Config: built-in defaults + CLI')
+    print(f'VRECORDER LE {LE_VERSION}')
+    if args.verbose:
+        paths = ', '.join(r['path'] for r in camera_records + app_records)
+        print('Config sources:', paths or 'built-in defaults + CLI')
+        print('Resolved camera settings:', json.dumps(settings, default=str))
+        print('Preview:', json.dumps(recorder.preview.status()))
+    if args.debug:
+        print(f'Backend: {"V4L2" if linux else "DirectShow"}; FFmpeg: {ffmpeg}; FFprobe: {ffprobe}')
     print(f'Source: {camera["name"]}, {mode.width}x{mode.height} {mode.pixel_format} @ {mode.fps} fps')
     print('Controls: shared V4L2 settings prepared; applied/read back at source open.' if linux else
           'Controls: actual exposure/WB unknown; M1 does not apply controls. Preview: full FOV, independently controlled.')
@@ -158,10 +169,10 @@ def prepare(args):
     resource = spatial['roi_resource']
     source = resource['source'] or {}
     print(f"Recording: {spatial['recording_mode'].upper()}, {spatial['recorded_width']}x{spatial['recorded_height']}")
-    print(f"ROI: {source.get('path', 'none')} [{resource['status']}], bounds={spatial['crop_bounds']}")
-    if resource['reason']:
-        print('ROI unavailable: ' + resource['reason'])
-    print('Preview: ' + json.dumps(recorder.preview.status()))
+    if spatial['crop_bounds'] is not None or args.verbose:
+        print(f"ROI: {source.get('path', 'none')} [{resource['status']}], bounds={spatial['crop_bounds']}")
+    if resource['reason'] and resource['status'] != 'NOT_FOUND':
+        print('WARNING: ROI unavailable: ' + resource['reason'], file=sys.stderr)
     print('Commands: preview on/off/status/width PIXELS/fps VALUE; start [duration seconds], stop, status, recording fov/roi, roi show, roi load FILE, close / exit. Integrity coverage: reduced.')
     return recorder, duration, args.auto_record or recording.get('auto_record', False)
 
@@ -292,6 +303,8 @@ def _run(args, stopped, cleanup_errors):
         return 1
     except Exception as exc:
         print('VRECORDER LE failed: ' + str(exc), file=sys.stderr)
+        if args.debug:
+            traceback.print_exc()
         return 1
     finally:
         if recorder:

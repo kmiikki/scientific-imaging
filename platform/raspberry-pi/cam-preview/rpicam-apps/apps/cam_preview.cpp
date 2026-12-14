@@ -29,6 +29,8 @@
 #include "core/rpicam_app.hpp"
 #include "preview/preview.hpp"
 
+static constexpr char VERSION[] = "0.2.4";
+
 static bool starts_with(std::string const &text, std::string const &prefix)
 {
 	return text.rfind(prefix, 0) == 0;
@@ -90,7 +92,7 @@ static void add_build_tree_preview_libs_if_available(std::vector<std::string> &a
 	}
 }
 
-static std::vector<std::string> make_effective_args(int argc, char *argv[])
+static std::vector<std::string> make_effective_args(int argc, char *argv[], bool debug)
 {
 	std::vector<std::string> args;
 
@@ -101,7 +103,7 @@ static std::vector<std::string> make_effective_args(int argc, char *argv[])
 	if (!has_option(argc, argv, { "-v", "--verbose" }))
 	{
 		args.emplace_back("-v");
-		args.emplace_back("0");
+		args.emplace_back(debug ? "2" : "1");
 	}
 
 	if (!has_option(argc, argv, { "-t", "--timeout" }))
@@ -166,7 +168,7 @@ static CameraControlLimits read_camera_control_limits(RPiCamApp &app, Options co
 		limits.have_frame_duration_limits = true;
 	}
 
-	if (options->Get().verbose > 0)
+	if (options->Get().verbose >= 2)
 	{
 		std::fprintf(stderr,
 					 "cam-preview: camera controls ExposureTime [%d..%d] us, FrameDurationLimits [%ld..%ld] us\n",
@@ -409,6 +411,7 @@ static void print_cam_preview_help()
 	std::fprintf(stderr,
 				 "\n"
 				 "cam-preview options:\n"
+				 "  --debug           Enable libcamera diagnostics and detailed output.\n"
 				 "  --vf fast|full    Viewfinder/FOV policy for cam-preview.\n"
 				 "                    fast = fast full-FOV preview, default.\n"
 				 "                    full = full-resolution full-FOV preview, slower.\n"
@@ -486,7 +489,7 @@ static std::vector<std::string> remove_cam_preview_only_args(std::vector<std::st
 			continue;
 		}
 
-		if (arg.rfind("--vf=", 0) == 0)
+		if (arg.rfind("--vf=", 0) == 0 || arg == "--debug")
 			continue;
 
 		filtered.push_back(arg);
@@ -519,7 +522,7 @@ static void set_default_full_fov_viewfinder_mode(RPiCamApp &app, Options *option
 
 	options->Set().viewfinder_mode = selected_mode;
 
-	if (options->Get().verbose > 0)
+	if (options->Get().verbose >= 2)
 	{
 		std::fprintf(stderr, "cam-preview: default %s viewfinder mode %s\n",
 					 policy_name, selected_mode.ToString().c_str());
@@ -543,6 +546,14 @@ static int event_loop(RPiCamApp &app)
 	set_default_full_fov_viewfinder_mode(app, options);
 	app.ConfigureViewfinder();
 	app.StartCamera();
+	if (options->Get().verbose > 0)
+	{
+		StreamInfo stream;
+		app.ViewfinderStream(&stream);
+		std::fprintf(stderr, "cam-preview %s | %s | %ux%u %s\n", VERSION,
+					 app.CameraId().c_str(), stream.width, stream.height, stream.pixel_format.toString().c_str());
+		std::fprintf(stderr, "Controls: Q/Esc close; + / - adjust exposure; 0 automatic exposure.\n");
+	}
 
 	auto start_time = std::chrono::high_resolution_clock::now();
 	CameraControlLimits control_limits = read_camera_control_limits(app, options);
@@ -592,6 +603,7 @@ int main(int argc, char *argv[])
 	if (!parse_cam_preview_args(raw_args))
 		return 1;
 
+	bool debug = std::find(raw_args.begin() + 1, raw_args.end(), "--debug") != raw_args.end();
 	bool show_help = false;
 	for (auto const &arg : raw_args)
 	{
@@ -618,9 +630,9 @@ int main(int argc, char *argv[])
 
 	try
 	{
-		setenv("LIBCAMERA_LOG_LEVELS", "*:ERROR", 0);
+		setenv("LIBCAMERA_LOG_LEVELS", debug ? "*:DEBUG" : "*:WARN", debug);
 
-		std::vector<std::string> effective_args = make_effective_args(argc, argv);
+		std::vector<std::string> effective_args = make_effective_args(argc, argv, debug);
 		std::vector<char *> effective_argv;
 
 		for (std::string &arg : effective_args)
@@ -633,13 +645,13 @@ int main(int argc, char *argv[])
 
 		if (options->Parse(static_cast<int>(effective_args.size()), effective_argv.data()))
 		{
-			if (options->Get().verbose >= 2)
+			if (debug || options->Get().verbose >= 2)
 				options->Get().Print();
 
 			return event_loop(app);
 		}
 		if (options->Get().version && !options->Get().help)
-			std::printf("cam-preview version: 0.2.3\n");
+			std::printf("cam-preview version: %s\n", VERSION);
 	}
 	catch (std::exception const &e)
 	{

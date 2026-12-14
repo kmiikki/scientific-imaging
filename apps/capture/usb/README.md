@@ -1,4 +1,4 @@
-# tlcam-usb.py — shared camera architecture (0.5.6)
+# tlcam-usb.py — shared camera architecture (0.5.7)
 
 This release refactors the tested 0.4.7 capture implementation into shared
 packages for tlcam, vrecorder and a future RPi CSI camera backend.
@@ -9,6 +9,16 @@ The program works standalone; no server or network service is needed.
 See **ARCHITECTURE.md** for package ownership, camera contracts, migration and
 examples of using the same helpers from another application. This archive does not
 include an RPi CSI camera driver. It now includes vrecorder-usb 0.1.0; see vrecorder/README.md.
+
+## Terminal output
+
+The USB still camera, preview, timelapse, ROI camera, and video recorders
+show active settings, controls, progress, and warnings by default. Add
+`-v` or `--verbose` for configuration and acquisition details, or
+`--debug` for backend diagnostics. Timelapse's `--show-settings` still
+returns the resolved settings as JSON. When an optional ROI is absent,
+capture uses the application's existing full-frame or manual-selection
+behavior. A requested or invalid ROI still produces a diagnostic.
 
 ## Shared helpers and supported schedule editor (2026-10-09)
 

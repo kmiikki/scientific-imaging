@@ -16,6 +16,7 @@ import queue
 import sys
 import threading
 import time
+import traceback
 # Disable the optional accessibility bridge before HighGUI initializes GTK.
 # Respect an explicit NO_AT_BRIDGE=0 for users of assistive technology.
 os.environ.setdefault('NO_AT_BRIDGE', '1')
@@ -26,6 +27,7 @@ from camera_shared.camera_common import (create_config, deep_merge, settings_pay
 from camera_shared.still_defaults import CAPTURE_DEFAULTS, TRANSFORM_DEFAULTS, get_camera_defaults
 from camera_shared.roi_common import load_roi, resolve_roi, find_roi_file
 from camera_shared.camera_preview import PreviewWindow, crop_image, transform_image
+from camera_shared.terminal_output import add_output_arguments, resolve_output_level
 from camera_shared.backends.usb.camera_capture_usb import (FrameStream, apply_settings, read_controls, settle,
     select_mode, control_names, validate_control, requested_controls, EXPOSURE_STEPS)
 from camera_shared.camera_session import (Reporter, image_name, existing_numbers, create_session_paths,
@@ -34,7 +36,7 @@ from camera_shared.camera_session import (Reporter, image_name, existing_numbers
 from camera_shared.dataset_metadata import portable_config_sources, portable_roi
 from camera_shared.image_metadata import capture_metadata, resolve_attribution
 
-VERSION = '0.3.7'
+VERSION = '0.3.8'
 MISSING = object()
 
 
@@ -555,7 +557,7 @@ def parser():
     p.add_argument('-f', '--force', action='store_true')
     p.add_argument('--once', action='store_true')
     p.add_argument('--absolute-paths', action='store_true')
-    p.add_argument('-v', '--verbose', action='store_true', help='show metadata file details for every capture')
+    add_output_arguments(p, verbose_help="show configuration and metadata file details for every capture")
     p.add_argument('--config', type=Path)
     p.add_argument('--camera', help='VID:PID hardware key')
     p.add_argument('-n', '--camera-number', type=int, metavar='N', help='camera number in --list-cameras (starting at 1)')
@@ -940,12 +942,15 @@ def preview_options(args, settings, roi, report):
 
 
 def ui_summary(camera, mode, capture, roi, preview, sources, *, settings=None,verbose=False):
-    from camera_shared.preview_controls import render,controls,roi_description
-    return render({'CONFIG':dict(camera=', '.join(str(p.get('path','')) for p in sources if p.get('role')!='roi_resource') or 'built-in/CLI',roi=next((roi_description(p) for p in sources if p.get('role')=='roi_resource'),'available' if roi else 'unavailable/FOV')),
+    from camera_shared.preview_controls import render,controls
+    files = [source for source in sources if source.get('role') != 'roi_resource']
+    roi_resource = next((source for source in sources if source.get('role') == 'roi_resource'), None)
+    return render({'CONFIG':dict(camera='configuration file and CLI' if files else 'built-in/CLI',
+                                 roi='active ROI' if roi else 'FOV (full field of view)'),
         'SOURCE':dict(camera=camera['name'],mode=f'{mode[0]}x{mode[1]} {mode[2]} @{mode[3]:g} fps',**controls(settings or {})),
         'PREVIEW':dict(enabled=capture['preview']['enabled'],**preview),
         'SAVING':dict(view='roi' if roi else 'fov',kind='direct still'),
-        'MOTION':dict(configured=False), 'PROGRAM':dict(state='not supported (direct still)')},verbose=verbose,provenance=dict(files=[p for p in sources if p.get('role')!='roi_resource']))
+        'MOTION':dict(configured=False), 'PROGRAM':dict(state='not supported (direct still)')},verbose=verbose,provenance=dict(files=files,roi=roi_resource))
 
 
 def run(args, report):
@@ -1015,7 +1020,10 @@ def run(args, report):
         )
     else:
         report.write('Camera: '+camera['key']+' serial '+str(camera.get('serial')))
-    if args.verbose:report.write('Requested settings: '+json.dumps(settings,ensure_ascii=False))
+    if args.verbose:
+        report.write('Requested settings: '+json.dumps(settings, ensure_ascii=False))
+    if args.debug:
+        report.write('Backend: DirectShow' if sys.platform == 'win32' else 'Backend: V4L2')
     for override in q.overrides:
         report.write('Override: '+json.dumps(override,ensure_ascii=False))
     bounds = bounds_of(roi)
@@ -1392,7 +1400,7 @@ def run(args, report):
 
 
 def main(argv=None):
-    args=parser().parse_args(argv)
+    args=resolve_output_level(parser().parse_args(argv))
     report=Reporter(absolute=args.absolute_paths)
     try:
         return run(args,report)
@@ -1401,6 +1409,8 @@ def main(argv=None):
         return 130
     except Exception as exc:
         report.write('ERROR: '+str(exc))
+        if args.debug:
+            traceback.print_exc()
         return 1
     finally:
         report.close()

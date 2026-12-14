@@ -1,9 +1,12 @@
 # Installable Scientific Imaging commands
 
-The installer reads one catalog for platform compatibility, the menu, dependency
-checks and automation. The catalog contains 78 Python commands and one native
-Pi preview. Raspberry Pi OS Trixie offers 74 standard components plus the optional native preview. Ubuntu selects 65. The Windows installer selects 61 commands. The earlier pilot’s file-analysis entries use the existing Python environments. See the [scientific commands and data formats](../testing/COLOUR_ANALYSIS.md). The commands below derive the counts and individual entries from
-the source. [Authoritative application catalog](../../scripts/install/app-catalog.json) See the [historical inventory](../testing/HISTORICAL_INVENTORY.md) for the 26 additions, three retired progressive graph generators and the revised ROI and prompt interfaces.
+The installers and `spi` read the application catalog. The catalog contains
+80 Python commands and one native Pi preview. Raspberry Pi OS Trixie offers
+76 standard components plus the optional native preview. Ubuntu selects 67.
+The Windows installer selects 63 commands using its platform overrides.
+The launcher lists the commands installed in the selected prefix.
+
+[Application catalog](../../scripts/install/app-catalog.json) · [Windows overrides](../../scripts/install/windows/windows-catalog.json) · [Scientific commands and data formats](../testing/COLOUR_ANALYSIS.md) · [Historical inventory](../testing/HISTORICAL_INVENTORY.md)
 
 ```sh
 cd scientific-imaging/scripts/install
@@ -21,7 +24,8 @@ include timing, scaling, retiming, frame extraction and recording playback.
 
 General apps use `/opt/lab314` on Pi and the existing `science` environment
 on Ubuntu. Pi CSI commands use `/opt/rpi`; the native preview uses the
-target system's compiled camera libraries.
+target system's compiled camera libraries. The `spi` and `spi-docs` launchers use system
+Python on Linux and the managed `science` interpreter on Windows.
 
 | Component | Compatibility |
 |---|---|

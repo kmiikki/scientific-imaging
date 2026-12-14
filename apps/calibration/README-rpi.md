@@ -2,9 +2,9 @@
 
 The standalone Picamera2 calibration applications are:
 
-- **Optimal AWB v0.4.2:** [usage](awb/README-rpi.md),
+- **Optimal AWB v0.4.4:** [usage](awb/README-rpi.md),
   [upstream validation history](awb/README-rpi.md).
-- **ROI Sharpness 1.5:** [usage and hardware acceptance checklist](focus/roi-sharpness-picamera2-v1.5-README.md).
+- **ROI Sharpness 1.5.1:** [usage and hardware acceptance checklist](focus/roi-sharpness-picamera2-v1.5-README.md).
 
 Use these applications independently of the USB calibration tools. Their ROI
 implementations remain application-local; neither uses the repository's

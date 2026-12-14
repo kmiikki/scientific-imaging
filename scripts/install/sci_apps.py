@@ -28,9 +28,19 @@ spec.loader.exec_module(payload)
 spec = importlib.util.spec_from_file_location('preview_deps', HERE/'preview_deps.py')
 preview_deps = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(preview_deps)
-MANAGER = 'scientific-imaging-apps-v1'
-SUITE_VERSION = "1.2.2"
-INSTALLER_VERSION = "1.2.2"
+spec = importlib.util.spec_from_file_location('spi_launcher', HERE/'spi_launcher.py')
+launcher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launcher)
+spec = importlib.util.spec_from_file_location('spi_desktop', HERE/'spi_desktop.py')
+desktop = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(desktop)
+MANAGER = launcher.MANAGER
+SUITE_VERSION = launcher.VERSION
+INSTALLER_VERSION = launcher.VERSION
+system = launcher.linux_platform
+statefile = launcher.statefile
+release_path = launcher.release_path
+check_command = launcher.check_command
 RETIRED_COMMANDS = frozenset({
     "aspectrum.py",
     "datamerge.py",
@@ -63,6 +73,7 @@ USB_LIBS = ('libavformat', 'libavcodec', 'libavutil')
 FILES = {'.py', '.json', '.csv', '.txt', '.png', '.xml', '.ini'}
 ERRORS = (ValueError, OSError, subprocess.SubprocessError)
 IMGCHECK_ROOT = Path('apps/capture/rpi/cam-imgcheck')
+STANDALONE = frozenset({'spi', 'spi-docs'})
 
 
 class MissingDependency(ValueError):
@@ -82,22 +93,6 @@ def catalog():
     return entries
 
 
-def system(release=Path('/etc/os-release'), model=Path('/proc/device-tree/model')):
-    info = {}
-    for line in release.read_text().splitlines():
-        key, sep, value = line.partition('=')
-        if sep and key in ('ID', 'VERSION_CODENAME'):
-            words = shlex.split(value)
-            info[key] = ' '.join(words)
-    if info.get('ID') == 'ubuntu':
-        return 'ubuntu'
-    if (info.get('ID') in ('debian', 'raspbian')
-            and info.get('VERSION_CODENAME') == 'trixie'
-            and model.is_file() and b'Raspberry Pi' in model.read_bytes()):
-        return 'rpi'
-    raise ValueError('supported hosts are Ubuntu and Raspberry Pi OS Trixie')
-
-
 def supported(entry, platform):
     return platform in entry.get('platforms', ['rpi'] if entry.get('rpi') else PLATFORMS)
 
@@ -105,6 +100,8 @@ def supported(entry, platform):
 def runtime(entry, platform, root):
     if entry.get('native'):
         return 'native', None
+    if entry.get('runtime') == 'system':
+        return 'system', '/usr/bin/python3'
     if entry['rpi']:
         return 'rpi', '/opt/rpi/bin/python3'
     if platform == 'rpi':
@@ -265,22 +262,12 @@ def trust(path):
         raise ValueError(str(exc)) from exc
 
 
-def statefile(target, name):
-    return target/'lib/.sci-apps-v1'/ (name+'.json')
-
-
 def owned(target, name):
     path = statefile(target,name)
     if not path.exists() and not path.is_symlink():
         return None
     trust(path.parent)
-    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o022 or path.stat().st_uid not in (0,os.geteuid()):
-        raise ValueError('untrusted application ownership record')
-    d = json.loads(path.read_text(), object_pairs_hook=payload.unique)
-    if (not isinstance(d, dict) or d.get('manager') != MANAGER or d.get('target') != str(target)
-            or not isinstance(d.get('profile'), dict) or d['profile'].get('name') != name):
-        raise ValueError('application belongs to another installation')
-    profile = d['profile']
+    profile = launcher.read_record(target, path, name, object_pairs_hook=payload.unique)
     if profile.get('kind') == 'native':
         validate_native_profile(profile)
     else:
@@ -430,6 +417,15 @@ def build(name, entry, platform, root, work, *, operation=None):
         payload.validate(profile, ROOT/profile['source'])
         return profile, ROOT
     env, exe = runtime(entry, platform, root)
+    if name in STANDALONE:
+        paths = (entry['path'], *entry.get('payload_files', ()))
+        files = {path: snapshot_file(work/'payload', payload.relative(path)) for path in paths}
+        version = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()[:12]
+        profile = dict(name=name, version=entry['version']+'-'+version, source='payload',
+                       category='bin', entry=entry['path'], environment=env, interpreter=exe,
+                       dependencies=[], import_root='scripts/install', verify_imports=[],
+                       version_output=name+' '+entry['version'], files=files)
+        return profile, work
     if operation is None:
         source, files = work, snapshot_payload(work/'payload')
     else:
@@ -568,9 +564,16 @@ def platform_entry(profile):
 
 
 def available_catalog(entries):
-    return [dict(entry, name=name, native_build=build_requirements(entry),
-                 environments={p: runtime(entry,p,None)[0] for p in PLATFORMS if supported(entry,p)})
-            for name, entry in entries.items()]
+    windows = json.loads((HERE/'windows/windows-catalog.json').read_text(encoding='utf-8'))
+    rows = []
+    for name, entry in entries.items():
+        environments = {platform: runtime(entry, platform, None)[0]
+                        for platform in PLATFORMS if supported(entry, platform)}
+        if name in windows:
+            environments['windows'] = 'science'
+        rows.append(dict(entry, name=name, platforms=list(environments), environments=environments,
+                         native_build=build_requirements(entry)))
+    return rows
 
 
 def selection(a, entries, platform):
@@ -630,8 +633,10 @@ def prompt(a, entries, platform):
     print(f'Scientific Imaging {SUITE_VERSION} | Installer {INSTALLER_VERSION}')
     print(f'{PLATFORMS[platform]} | {a.target}')
     print(f'{available} available on this platform | {len(installed)} installed')
+    selectable_plan = a.action != 'diagnose' and not getattr(a, 'plan', False)
     while True:
-        print(f'\n{a.action.capitalize()}')
+        mode = ' (read-only plan)' if getattr(a, 'plan', False) else ''
+        print(f'\n{a.action.capitalize()}{mode}')
         print(f'1. {a.action.capitalize()} all installed applications' if maintenance
               else '1. Install standard applications (recommended)')
         print('2. Select a category')
@@ -639,8 +644,13 @@ def prompt(a, entries, platform):
         print('4. List applications and installation status')
         if can_add_native:
             print('5. Install standard applications and build native cam-preview')
+        if selectable_plan:
+            print('P. Switch read-only planning on or off')
         print('0. Exit')
-        choice = input('Selection [1]: ').strip() or '1'
+        choice = input('Selection [1]: ').strip().lower() or '1'
+        if choice == 'p' and selectable_plan:
+            a.plan = not getattr(a, 'plan', False)
+            continue
         if choice == '0':
             return False
         if choice == '5' and can_add_native:
@@ -867,6 +877,10 @@ def run_selection(a, entries, platform, plan, operation):
     managed = owned_names(a.target)
     if a.all and a.action == "install":
         names.extend(sorted(RETIRED_COMMANDS.intersection(managed)))
+    additions = set()
+    if a.all and a.action == 'update' and managed:
+        additions = {name for name in STANDALONE if name in entries and name not in managed}
+        names.extend(sorted(additions))
     scope = ('all compatible' if a.action == 'install' else 'all managed') if a.all else a.category or 'individual'
     report = dict(schema=1, suite_version=SUITE_VERSION, installer_version=INSTALLER_VERSION,
                   action=a.action, plan=plan, platform=platform,
@@ -876,14 +890,20 @@ def run_selection(a, entries, platform, plan, operation):
     sizes = None
     if plan and a.action == 'install' and not a.repair:
         try:
-            shared = {path.relative_to(ROOT).as_posix(): path.stat().st_size for path in source_files()}
+            generic_names = [name for name in names if name in entries
+                             and name not in STANDALONE and name != 'cam-imgcheck'
+                             and not entries[name].get('native')]
+            shared = ({path.relative_to(ROOT).as_posix(): path.stat().st_size for path in source_files()}
+                      if generic_names else {})
             generic = sum(shared.values())
             sizes = 0
-            for name in names:
-                if name not in entries or entries[name].get('native') or name == 'cam-imgcheck':
-                    continue
+            for name in generic_names:
                 assets = set(entries[name].get('payload_files', ())).difference(shared)
                 sizes += generic + sum((ROOT/payload.relative(asset)).stat().st_size for asset in assets)
+            for name in STANDALONE.intersection(names):
+                entry = entries[name]
+                sizes += sum((ROOT/payload.relative(path)).stat().st_size
+                             for path in (entry['path'], *entry.get('payload_files', ())))
             if 'cam-imgcheck' in names:
                 pilot = json.loads((HERE.parent/'config/cam-imgcheck.json').read_text())
                 sizes += sum((ROOT/pilot['source']/name).stat().st_size for name in pilot['files'])
@@ -905,7 +925,7 @@ def run_selection(a, entries, platform, plan, operation):
         try:
             old = owned(a.target,name)
             entry = entries.get(name)
-            if (a.action == 'update' or getattr(a,'rebuild',False)) and not old:
+            if (a.action == 'update' or getattr(a,'rebuild',False)) and not old and name not in additions:
                 raise ValueError('no managed installation; use install to select a new application')
             if old and name in RETIRED_COMMANDS and a.action in ("install", "update"):
                 removal = argparse.Namespace(**{**vars(a), "action": "remove"})
@@ -921,10 +941,10 @@ def run_selection(a, entries, platform, plan, operation):
                 raise ValueError('managed release has no supported update in this source')
             root, reason = a.science_root, ''
             if (platform == 'ubuntu' and a.action in ('install','update') and not entry['rpi']
-                    and not a.repair):
+                    and not a.repair and entry.get('runtime') != 'system'):
                 try:
                     root = (Path(old['interpreter']).parents[3] if a.action == 'update' and not root
-                            and old.get('environment') == 'science' else science_root(root))
+                            and old and old.get('environment') == 'science' else science_root(root))
                     if not root.is_absolute() or root != root.resolve() or not (root/'envs/science/conda-meta').is_dir():
                         raise ValueError(f'{root} does not contain an existing science environment')
                 except ValueError as exc:
@@ -968,6 +988,9 @@ def run_selection(a, entries, platform, plan, operation):
                 result = repair_link(a.target, old, plan)
             else:
                 result = python_component(a,name,{name:entry},platform,root,operation=operation)
+            if name == 'spi-docs' and not plan:
+                if result in ('INSTALLED', 'UPDATED', 'KEEP', 'REPAIRED'):
+                    desktop.sync_linux(a.target, install=True, trust=trust)
             if result == 'SKIPPED':
                 row['reason'] = 'verified existing installation outside the ownership registry'
             if result in ('INSTALLED','UPDATED'):
@@ -1012,8 +1035,8 @@ def main():
         if a.json:
             print(json.dumps(dict(schema=1, installer_version=INSTALLER_VERSION, categories=CATEGORIES, applications=available_catalog(entries)), indent=2))
         else:
-            for name, entry in entries.items():
-                print(f'{name:25} {", ".join(entry["platforms"]):12} {entry["description"]}')
+            for entry in available_catalog(entries):
+                print(f'{entry["name"]:25} {", ".join(entry["platforms"]):20} {entry["description"]}')
         return 0
     platform = system()
     if a.remove_build_deps:
@@ -1049,9 +1072,12 @@ def main():
                     a = choice
                     started = time.monotonic()
                     break
+                only_plan = choice.plan
+                if not only_plan and (a.action == 'install' or owned_names(a.target)):
+                    require_write_access(a.target)
                 report, result = run(choice,entries,platform,plan=True)
                 display(report,verbose=a.verbose)
-                if a.plan or result == 1 or not report['selected_count']:
+                if only_plan or result == 1 or not report['selected_count']:
                     return result
                 operation = {'install': 'installation', 'update': 'update', 'remove': 'removal'}[a.action]
                 answer = input(f'Apply this {operation} plan? [y/N, r returns] ').strip().lower()
@@ -1078,23 +1104,6 @@ def main():
     else:
         display(report,verbose=a.verbose)
     return result
-
-
-def release_path(target, profile):
-    return target/'lib'/(profile['name']+'-'+profile['version'])
-
-
-def check_command(target, profile, *, allow_absent=False):
-    runtime = release_path(target,profile)
-    entry = 'apps/cam-preview' if profile.get('kind') == 'native' else profile['entry']
-    command = target/profile['category']/profile['name']
-    link = '../lib/'+runtime.name+'/'+entry
-    if command.is_symlink():
-        if os.readlink(command) != link or command.lstat().st_uid != target.stat().st_uid:
-            raise ValueError('command symlink does not match the owned relative path: '+str(command))
-    elif command.exists() or not allow_absent:
-        raise ValueError('managed command is missing or foreign: '+str(command))
-    return command, link
 
 
 def repair_link(target, profile, plan):
@@ -1156,7 +1165,14 @@ def python_component(a, name, entries, platform, root, *, verify_runtime=True, o
                 raise ValueError('not managed by this installer: '+name)
             check_python(a.target,old,work,operation,checks=a.action == 'diagnose' and verify_runtime)
             if a.action == 'remove' and not a.plan:
-                engine(old,ROOT,a.target,'remove',work)
+                if name == 'spi-docs':
+                    desktop.sync_linux(a.target, install=False, trust=trust)
+                try:
+                    engine(old,ROOT,a.target,'remove',work)
+                except BaseException:
+                    if name == 'spi-docs':
+                        desktop.sync_linux(a.target, install=True, trust=trust)
+                    raise
                 statefile(a.target,name).unlink()
                 return 'REMOVED'
             return 'PASS' if a.action == 'diagnose' else 'READY'

@@ -1,12 +1,12 @@
-# Windows SPi pilot installation
+# Scientific Imaging installation on Windows
 
 Use an ordinary local account on Windows 11 x64, a reviewed extracted SPi Windows
 test package, and the existing Scientific Python `science` environment. Retain
 the package SHA-256 with the test record. The installer uses the catalog in
 `scripts/install/app-catalog.json` and the Windows support and dependency
-overrides in `scripts/install/windows/windows-catalog.json`. This selects 61
+overrides in `scripts/install/windows/windows-catalog.json`. This selects 63
 commands, including DirectShow still capture, timelapse, the Light Edition
-recorder, ROI and colour-temperature tools, and general image/video analysis.
+recorder, ROI and color-temperature tools, general image/video analysis, and the Scientific Imaging application launcher.
 The source package also includes the original platform-specific applications.
 CSI requires Raspberry Pi. USB Full and the V4L2-specific calibrators require
 Linux. Windows camera configuration discovery uses best-effort PnP enumeration.
@@ -54,6 +54,13 @@ installed file set and selected runtime dependencies.
 
 ```powershell
 $installed = Join-Path $env:LOCALAPPDATA 'ScientificImaging\runtime\scripts\install\windows\spi.ps1'
+& $installed
+& $installed menu --list
+& $installed menu --search timelapse
+& $installed menu --info roi-info.py
+& $installed menu run roi-info.py --help
+& $installed menu run spi-docs manual
+& $installed menu run spi-docs color
 & $installed run roi-info.py --help
 & $installed run camera-usb.py --list-cameras
 & $spi reinstall --plan
@@ -66,6 +73,33 @@ $installed = Join-Path $env:LOCALAPPDATA 'ScientificImaging\runtime\scripts\inst
 & $spi remove --plan
 & $spi remove
 ```
+
+Run the installed `spi.ps1` without arguments for the umbrella launcher or use
+the explicit `menu` action. It reads the installed command selection and uses
+the existing `science` interpreter. The menu returns after each command and
+shows unsuccessful exits. Its working directory starts in your current
+PowerShell directory. Use `c` to change it for the menu session or pass
+`menu --cwd "C:\Data\Run folder" run NAME`. In the launcher, use `a` to list
+and `s` to search. An existing
+explicit Windows selection can add `spi` with `update` by passing all retained
+command names and `--app spi` as the replacement selection. The management
+dispatcher also provides the menu with other selections.
+
+The standard installation includes both offline PDFs. From the installed
+dispatcher's folder, the dedicated command also accepts the same selections.
+
+```powershell
+$manuals = Join-Path (Split-Path -Parent $installed) 'spi-docs.ps1'
+& $manuals --help
+& $manuals manual
+& $manuals color
+```
+
+The standard install also adds both manuals to the **Scientific Imaging**
+group in the user's Start menu when available. They open in the default PDF
+viewer. In SSH and headless sessions the command prints the absolute local
+path. Updates replace the managed PDFs and removal clears managed shortcuts.
+Custom prefixes support the PowerShell launcher and the umbrella menu.
 
 Repeated identical installation/update reports `KEEP`. Reinstall restores
 missing managed files. An update of a full installation selects every command in the new catalog. An explicit installation keeps its previous selection by default.

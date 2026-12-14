@@ -392,6 +392,186 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(checks[0][1],'incompatible')
         self.assertIn('runtime prefix',checks[0][2])
 
+    def test_permissions_are_checked_before_interactive_planning(self):
+        self.target.mkdir(mode=0o555)
+        args = ['sci_apps.py', 'install', '--target', str(self.target)]
+        with (patch.object(sys, 'argv', args), patch.object(m, 'system', return_value='rpi'),
+              patch.object(sys.stdin, 'isatty', return_value=True),
+              contextlib.redirect_stdout(io.StringIO()) as screen,
+              patch.object(screen, 'isatty', return_value=True),
+              patch('builtins.input', return_value='1'),
+              patch.object(m.os, 'access', return_value=False),
+              patch.object(m, 'run') as prepare):
+            with self.assertRaisesRegex(PermissionError, r'Write access required.*--plan'):
+                m.main()
+        prepare.assert_not_called()
+        self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_unprivileged_menu_can_list_and_prepare_a_read_only_plan(self):
+        args = ['sci_apps.py', 'install', '--target', str(self.target)]
+        report = object()
+        with (patch.object(sys, 'argv', args), patch.object(m, 'system', return_value='rpi'),
+              patch.object(sys.stdin, 'isatty', return_value=True),
+              contextlib.redirect_stdout(io.StringIO()) as screen,
+              patch.object(screen, 'isatty', return_value=True),
+              patch('builtins.input', side_effect=['4', 'p', '1']),
+              patch.object(m, 'require_write_access') as require_write,
+              patch.object(m, 'run', return_value=(report, 0)) as run,
+              patch.object(m, 'display') as display):
+            self.assertEqual(m.main(), 0)
+        require_write.assert_not_called()
+        run.assert_called_once()
+        self.assertTrue(run.call_args.kwargs['plan'])
+        display.assert_called_once_with(report, verbose=False)
+        self.assertIn('roiapps.py', screen.getvalue())
+        self.assertFalse(self.target.exists())
+
+    def test_system_python_launcher_lifecycle_and_platform_filtering(self):
+        entries = m.catalog()
+        self.a.app = ['spi']
+        self.a.repair = False
+        for action, expected in (('install', 'INSTALLED'), ('diagnose', 'PASS'), ('update', 'KEEP')):
+            self.a.action = action
+            self.assertEqual(m.python_component(self.a, 'spi', entries, 'ubuntu', None), expected)
+        installed = self.target / 'bin/spi'
+        self.assertEqual(subprocess.check_output([installed, '--version'], text=True).strip(),
+                         'spi ' + entries['spi']['version'])
+        runtime = m.release_path(self.target, m.owned(self.target, 'spi'))
+        expected = {'spi', 'roi-info.py'}
+        (self.target / 'bin/path-only').symlink_to('/usr/bin/true')
+        for name in ('roi-info.py', 'camera-rpi.py'):
+            self.python_step('install')
+            profile = m.owned(self.target, 'demo')
+            if name == 'camera-rpi.py':
+                profile['category'] = 'bin-rpi'
+            profile['name'] = name
+            command = m.release_path(self.target, profile)
+            m.release_path(self.target, m.owned(self.target, 'demo')).rename(command)
+            folder = self.target / profile['category']
+            folder.mkdir(exist_ok=True)
+            (folder / name).symlink_to(f"../lib/{command.name}/entry.py")
+            m.save(self.target, profile)
+            (self.target / 'bin/demo').unlink()
+            m.statefile(self.target, 'demo').unlink()
+        with patch.object(m.launcher, 'HERE', runtime / 'scripts/install'):
+            self.assertEqual(set(m.launcher.linux_applications(self.target, 'ubuntu')), expected)
+            self.assertEqual(set(m.launcher.linux_applications(self.target, 'rpi')), expected | {'camera-rpi.py'})
+            (self.target / 'bin/roi-info.py').unlink()
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(set(m.launcher.linux_applications(self.target, 'ubuntu')), {'spi'})
+            self.assertIn('missing or foreign', stderr.getvalue())
+        self.a.action = 'remove'
+        self.assertEqual(m.python_component(self.a, 'spi', entries, 'ubuntu', None), 'REMOVED')
+        self.assertFalse(installed.is_symlink())
+        self.assertFalse(runtime.exists())
+
+    def test_launcher_passes_literal_arguments_and_returns_to_menu(self):
+        base = ['--input', 'data with spaces.png', ';echo only-an-argument', '--debug']
+        entry = dict(m.catalog()['roi-info.py'], command=['/managed/bin/roi-info.py'], installed='id')
+        parser = argparse.ArgumentParser()
+        m.launcher.add_arguments(parser)
+        options = parser.parse_args(['--cwd', str(self.root), 'run', 'roi-info.py', *base])
+        calls = []
+
+        def run(name, command, arguments, cwd):
+            calls.append((name, command, arguments, cwd))
+            return 7
+
+        with (contextlib.redirect_stdout(io.StringIO()) as stdout,
+              contextlib.redirect_stderr(io.StringIO()) as stderr):
+            self.assertEqual(m.launcher.dispatch(options, lambda: {entry['name']: entry}, run), 7)
+        self.assertEqual(calls, [('roi-info.py', [*entry['command'], *base], base, self.root)])
+        self.assertIn('Launching in', stdout.getvalue())
+        self.assertIn('exit status 7', stderr.getvalue())
+        with (patch('builtins.input', side_effect=['s', 'ROI', '1', '--input "data with spaces.png"', '0']),
+              contextlib.redirect_stdout(io.StringIO()) as stdout,
+              contextlib.redirect_stderr(io.StringIO())):
+            self.assertEqual(m.launcher.menu(lambda: {entry['name']: entry}, self.root, run), 0)
+        self.assertEqual(calls[-1][2], base[:2])
+        self.assertEqual(stdout.getvalue().count('Scientific Imaging |'), 2)
+        self.assertNotEqual(Path.cwd(), self.root)
+
+    def test_bulk_update_installs_and_refreshes_offline_manuals(self):
+        self.python_step('install')
+        launcher_entries = {name: m.catalog()[name] for name in ('spi', 'spi-docs')}
+        entries = {
+            'demo': dict(self.entries['demo'], platforms=['ubuntu'], runtime='system'),
+            **launcher_entries,
+        }
+        for entry in launcher_entries.values():
+            for asset in (entry['path'], *entry.get('payload_files', ())):
+                dest = self.source / asset
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if dest.suffix == '.pdf':
+                    dest.write_bytes(b'%PDF-1.7\nSynthetic offline manual fixture\n')
+                else:
+                    shutil.copyfile(m.ROOT / asset, dest)
+        original_build = m.build
+
+        def build(name, entry, platform, root, work, *, operation=None):
+            if name == 'demo':
+                return self.build(name, entry, platform, root, work)
+            return original_build(name, entry, platform, root, work, operation=operation)
+
+        def call(action, *args, expected=0):
+            command = ['sci_apps.py', action, '--target', str(self.target), *args]
+            with (patch.object(sys, 'argv', command), contextlib.redirect_stdout(io.StringIO()) as out,
+                  contextlib.redirect_stderr(io.StringIO())):
+                self.assertEqual(m.main(), expected, out.getvalue())
+            return out.getvalue()
+
+        menu = self.root / 'desktop-applications'
+        menu.mkdir(mode=0o755)
+        exe = self.target / 'bin/spi-docs'
+        foreign = menu / 'scientific-imaging-color-calibration.desktop'
+        environment = dict(os.environ, SSH_CONNECTION="synthetic test")
+        with (patch.object(m.desktop, 'LINUX_PREFIX', self.target), patch.object(m.desktop, 'LINUX_MENU', menu),
+              patch.object(m, 'ROOT', self.source), patch.object(m, 'system', return_value='ubuntu'),
+              patch.object(m, 'catalog', return_value=entries), patch.object(m, 'build', build)):
+            call('update', '--all', '--plan')
+            self.assertFalse(exe.exists())
+            self.assertEqual(list(menu.iterdir()), [])
+            self.assertIn('INSTALLED            spi-docs', call('update', '--all'))
+            self.assertEqual(subprocess.check_output([exe, '--version'], env=environment, text=True).strip(),
+                             'spi-docs ' + m.SUITE_VERSION)
+            for name in ('manual', 'color'):
+                output = subprocess.check_output([exe, name], env=environment, text=True).strip()
+                path = Path(output)
+                self.assertTrue(path.is_relative_to(self.target))
+                self.assertTrue(path.is_file())
+                self.assertIn(m.SUITE_VERSION, path.name)
+            self.assertEqual(len(list(menu.glob('*.desktop'))), 2)
+            fake_bin = self.root / 'viewer'
+            fake_bin.mkdir(mode=0o755)
+            log = fake_bin / 'opened.txt'
+            opener = fake_bin / 'xdg-open'
+            opener.write_text('#!/bin/sh\nprintf "%s\\n" "$1" > "$SPI_TEST_OPENED"\n')
+            opener.chmod(0o755)
+            graphical = dict(os.environ, PATH=str(fake_bin), DISPLAY=':synthetic',
+                             SPI_TEST_OPENED=str(log))
+            for key in ('SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY'):
+                graphical.pop(key, None)
+            self.assertEqual(subprocess.check_output([exe, 'color'], env=graphical, text=True), '')
+            self.assertEqual(Path(log.read_text().strip()), path)
+            help_text = subprocess.check_output([exe, '--help'], env=environment, text=True)
+            self.assertIn('{manual,color}', help_text)
+            old_release = m.release_path(self.target, m.owned(self.target, 'spi-docs'))
+            for asset in entries['spi-docs']['payload_files']:
+                if asset.endswith('.pdf'):
+                    (self.source / asset).write_bytes(b'%PDF-1.7\nUpdated synthetic offline manual fixture\n')
+            self.assertIn('UPDATED              spi-docs', call('update', '--all'))
+            self.assertFalse(old_release.exists())
+            self.assertEqual(len(list(menu.glob('*.desktop'))), 2)
+            with patch.object(m, 'engine', side_effect=ValueError('payload removal refused')):
+                self.assertIn('payload removal refused', call('remove', '--app', 'spi-docs', expected=1))
+            self.assertTrue(exe.exists())
+            self.assertEqual(len(list(menu.glob('*.desktop'))), 2)
+            foreign.write_text('user-managed shortcut', encoding='utf-8')
+            self.assertIn('REMOVED              spi-docs', call('remove', '--app', 'spi-docs'))
+            self.assertFalse(exe.exists())
+            self.assertEqual(list(menu.iterdir()), [foreign])
+            self.assertEqual(foreign.read_text(encoding='utf-8'), 'user-managed shortcut')
+
     def test_interactive_shows_plan_and_cancels(self):
         args = ['sci_apps.py','install','--target',str(self.target)]
         with (patch.object(sys,'argv',args),patch.object(m,'system',return_value='rpi'),

@@ -12,11 +12,13 @@ matching libcamera metadata. The AF sweep is nonblocking with respect to UI.
 """
 from __future__ import annotations
 
+VERSION = "1.5.1"
+
 if __name__ == "__main__":
     import sys
 
     if sys.argv[1:] == ["--version"]:
-        print("roi-sharpness-rpi.py 1.5")
+        print(f"roi-sharpness-rpi.py {VERSION}")
         raise SystemExit(0)
 
 import argparse
@@ -28,8 +30,15 @@ import statistics
 import sys
 import time
 import tempfile
+import traceback
 from dataclasses import dataclass
 from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+_USB_HELPERS = _HERE if (_HERE/'camera_shared'/'__init__.py').is_file() else _HERE.parents[1]/'capture/usb'
+if str(_USB_HELPERS) not in sys.path:
+    sys.path.insert(0, str(_USB_HELPERS))
+from camera_shared.terminal_output import add_output_arguments, configure_pi_logging, resolve_output_level
 
 import cv2
 import numpy as np
@@ -511,11 +520,10 @@ class FocusApp:
             try:
                 self.json_roi, self.json_mapping = roi_from_json(
                     self.json_roi_path, args.width, args.height, args.roi_relative)
-                print(f"ROI JSON found ({self.json_mapping}): {self.json_roi_path} -> {self.json_roi}")
+                if args.verbose:
+                    print(f"ROI JSON found ({self.json_mapping}): {self.json_roi_path} -> {self.json_roi}")
             except ValueError as exc:
-                print(f"ROI JSON unavailable: {exc}; manual selection remains active")
-        else:
-            print("ROI JSON: not found (C-P-GP); manual selection remains active")
+                print(f"WARNING: ROI JSON unavailable: {exc}; manual selection remains active", file=sys.stderr)
         self.roi_mode = False
         self.overlay = True
         self.print_values = False
@@ -561,7 +569,13 @@ class FocusApp:
             else:
                 print("Software scan disabled: requested scan range does not overlap lens control range")
         self.picam.start()
+        print(f"ROI sharpness {VERSION} | CSI #{args.camera}, {args.width}x{args.height}, RGB888")
         print(f"AF supported: {self.has_focus}; lens bounds (D): {self.lens_min}, {self.lens_max}")
+        if args.verbose:
+            print("Stream configuration:", json.dumps(self.picam.camera_configuration(), default=str))
+            print(f"Scan settling: {args.settle_s:g} s, {args.settle_frames} frames; {args.samples} measurement samples")
+        if args.debug:
+            print("Camera controls:", json.dumps(self.available, default=str))
         print(f"ROI: {self.roi}; controls: F software sweep, A built-in AF, C continuous AF,")
         print("A and C report median ROI metric (~1 s): >=2% change, >=0.05 D movement, or 10 s heartbeat")
         print("F: three-stage search; optional hysteresis: " + ("ON" if args.hysteresis else "OFF (default)"))
@@ -1063,6 +1077,8 @@ def self_test():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    p.add_argument("--version", action="version", version=f"roi-sharpness-rpi.py {VERSION}")
+    add_output_arguments(p)
     p.add_argument("--camera", type=int, help="Picamera2 CSI index; default first CSI camera")
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
@@ -1083,7 +1099,7 @@ def main():
     p.add_argument("--hysteresis-span", type=float, default=.20,
                    help="Optional hysteresis half-width (D) around the normal BEST")
     p.add_argument("--camera-logs", choices=("error", "warning", "info", "debug"),
-                   help="libcamera verbosity; default ERROR unless LIBCAMERA_LOG_LEVELS is already set")
+                   help="explicit libcamera level; defaults to warning or debug with --debug")
     p.add_argument("--lens-tolerance", type=float, default=0.10,
                    help="Maximum |reported - commanded| lens position in dioptres")
     p.add_argument("--samples", type=int, default=3, help="Median of this many frames at each step")
@@ -1101,7 +1117,7 @@ def main():
                    help="A/C modes: maximum seconds between console reports")
     p.add_argument("--disable-isp-sharpening", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--self-test", action="store_true", help="Offline tests, without Pi hardware")
-    args = p.parse_args()
+    args = resolve_output_level(p.parse_args())
     if args.self_test:
         self_test()
         return
@@ -1112,13 +1128,8 @@ def main():
     if (args.roi_report_interval <= 0 or args.roi_report_heartbeat <= 0 or
             args.roi_report_change_pct < 0 or args.roi_report_lens_change < 0):
         p.error("Invalid ROI report interval, threshold or heartbeat")
-    # Configure native libcamera logger before importing Picamera2 / libcamera.
-    # Never redirect stderr: actual ERROR/FATAL messages remain visible.
-    if args.camera_logs is not None:
-        level = {"error": "ERROR", "warning": "WARN", "info": "INFO", "debug": "DEBUG"}[args.camera_logs]
-        os.environ["LIBCAMERA_LOG_LEVELS"] = level
-    else:
-        os.environ.setdefault("LIBCAMERA_LOG_LEVELS", "ERROR")
+    levels = {"error": "ERROR", "warning": "WARN", "info": "INFO", "debug": "DEBUG"}
+    configure_pi_logging(args.debug, libcamera_level=levels.get(args.camera_logs))
     try:
         FocusApp(args).loop()
     except KeyboardInterrupt:
@@ -1127,6 +1138,8 @@ def main():
         return
     except (ImportError, OSError, RuntimeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        if args.debug:
+            traceback.print_exc()
         raise SystemExit(1) from exc
 
 

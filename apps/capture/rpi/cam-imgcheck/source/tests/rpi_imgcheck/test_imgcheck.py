@@ -31,6 +31,7 @@ def load(name,path):
 
 app=load('imgcheck_entry',RPI/'cam-imgcheck.py')
 old=load('still_fixture',ROOT/'tests/rpi_camera/test_camera.py')
+from imgcheck import VERSION
 from imgcheck.gui import ViewMap, control, render, run_gui
 from imgcheck.regions import Regions, manual_region
 from imgcheck.review import analyze, image_stem
@@ -735,7 +736,7 @@ assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
             self.assertEqual(pair['sensor_timestamp_ns'],row['reference_sensor_ns'])
             self.assertLess(row['reference_sensor_ns'],row['still_sensor_ns'])
             meta=json.loads((case/row['metadata']).read_text())
-            self.assertEqual(meta['version'],'0.2.1')
+            self.assertEqual(meta['version'],VERSION)
             gap = row['still_sensor_ns'] - row['reference_sensor_ns']
             self.assertEqual(row['sensor_delta_ns'], gap)
             self.assertEqual(meta['camera']['wysiwyg']['sensor_delta_ns'], gap)

@@ -1,5 +1,6 @@
 """Timelapse runner with an injected camera backend (USB by default)."""
 from datetime import datetime
+import json
 from copy import deepcopy
 import queue
 import signal
@@ -525,7 +526,7 @@ def capture_loop(settings,camera,storage,clock,stop,*,terminal=None,preview=None
                 preview.close();terminal.close()
 
 
-def run(resolved,*,interactive=None,backend=None):
+def run(resolved,*,interactive=None,backend=None,verbose=False,debug=False):
     backend=backend or get_backend()
     settings=resolved.settings
     if interactive is True:
@@ -591,7 +592,9 @@ def run(resolved,*,interactive=None,backend=None):
         ready.deferred=[]
         ready.settings['preview']['enabled']=preview.enabled
         print('\nActive capture settings\n')
-        summary(ready,sys.stdout)
+        summary(ready, sys.stdout, verbose=verbose)
+        if debug:
+            print('Backend startup:', json.dumps({'camera': identity, 'acquisition': camera.info}, default=str))
         print(flush=True)
         if not settings['capture']['auto_start_capture']:
             if not sys.stdin.isatty():

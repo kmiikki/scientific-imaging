@@ -70,10 +70,10 @@ class HistoricalImports(unittest.TestCase):
         names = {row["name"] for row in catalog}
         windows = set(json.loads((ROOT / "scripts/install/windows/windows-catalog.json").read_text()))
         self.assertEqual(len(names), len(catalog))
-        self.assertEqual(len(names), 79)
-        self.assertEqual(len(windows), 61)
+        self.assertEqual(len(names), 81)
+        self.assertEqual(len(windows), 63)
         self.assertLessEqual(windows, names)
-        for platform, count in (("rpi", 75), ("ubuntu", 65)):
+        for platform, count in (("rpi", 77), ("ubuntu", 67)):
             self.assertEqual(sum(platform in row["platforms"] for row in catalog), count)
         self.assertEqual([row["name"] for row in catalog if row.get("optional")], ["cam-preview"])
         self.assertFalse(RETIRED & names)

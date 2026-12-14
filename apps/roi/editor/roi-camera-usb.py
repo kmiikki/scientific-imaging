@@ -16,9 +16,10 @@ No Raspberry Pi / Picamera2 modules are imported by this program.
 
 from __future__ import annotations
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 
 # Resolve shared helpers relative to the source/payload, including symlinked commands.
+
 if __name__ == "__main__":
     import sys
 
@@ -44,6 +45,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 from typing import Any
 
 # Keep GTK accessibility noise out of the terminal before importing cv2.
@@ -54,6 +56,11 @@ import cv2
 import camera_common
 import camera_usb
 import cli_input
+
+_USB_HELPERS = Path(__file__).resolve().parents[2] / "capture" / "usb"
+if str(_USB_HELPERS) not in sys.path:
+    sys.path.insert(0, str(_USB_HELPERS))
+from camera_shared.terminal_output import add_output_arguments, resolve_output_level
 
 
 TOOL_NAME = "roi-camera-usb.py"
@@ -196,7 +203,9 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Overwrite the ROI workflow outputs without asking.",
     )
-    return parser.parse_args()
+    parser.add_argument("--version", action="version", version=f"{TOOL_NAME} {VERSION}")
+    add_output_arguments(parser)
+    return resolve_output_level(parser.parse_args())
 
 
 def _camera_matches_device(camera: dict[str, Any], selector: str) -> bool:
@@ -1469,7 +1478,7 @@ def main() -> int:
         if sys.platform == "win32":
             windows_capabilities = _windows_capabilities(camera)
 
-        print(f"{TOOL_NAME}")
+        print(f"{TOOL_NAME} {VERSION}")
         print("-----------------")
         print(f"Camera:     {camera.get('name', hardware_key)}")
         print(f"Hardware:   {hardware_key}")
@@ -1477,10 +1486,11 @@ def main() -> int:
             print(f"Device:     {camera['device']}")
         if camera.get("serial"):
             print(f"Serial:     {camera['serial']}")
-        if sources:
-            print("Config:     " + " -> ".join(str(path) for path in sources))
-        else:
-            print("Config:     none")
+        if args.verbose:
+            print("Config sources:", " -> ".join(map(str, sources)) or "defaults/CLI")
+            print("Capture mode:", mode)
+        if args.debug:
+            print("Backend:", "DirectShow" if sys.platform == "win32" else "V4L2")
         print(f"Resolution: {width}x{height} ({resolution_source})")
         print(
             "Mode:       "
@@ -1607,6 +1617,8 @@ def main() -> int:
         TypeError,
     ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        if args.debug:
+            traceback.print_exc()
         return 2
 
 

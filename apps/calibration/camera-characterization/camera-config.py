@@ -20,11 +20,13 @@ current directory.
 from __future__ import annotations
 
 # Resolve shared helpers relative to the source/payload, including symlinked commands.
+VERSION = "1.0.1"
+
 if __name__ == "__main__":
     import sys
 
     if sys.argv[1:] == ["--version"]:
-        print("camera-config.py 1.0.0")
+        print(f"camera-config.py {VERSION}")
         raise SystemExit(0)
 
 from pathlib import Path as _ModulePath
@@ -39,6 +41,12 @@ import math
 from pathlib import Path
 import sys
 from typing import Any
+import traceback
+
+_USB_HELPERS = Path(__file__).resolve().parents[2] / "capture" / "usb"
+if str(_USB_HELPERS) not in sys.path:
+    sys.path.insert(0, str(_USB_HELPERS))
+from camera_shared.terminal_output import add_output_arguments, configure_pi_logging, resolve_output_level
 
 from camera_common import (
     CAMERA_TYPES,
@@ -172,6 +180,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog=TOOL_NAME,
         description="Create committed USB/UVC and Raspberry Pi camera configuration snapshots.",
     )
+    parser.add_argument("--version", action="version", version=f"{TOOL_NAME} {VERSION}")
+    add_output_arguments(parser)
     parser.add_argument("camera_type", choices=CAMERA_TYPES, metavar="{usb,rpi}")
     parser.add_argument(
         "--config",
@@ -1338,8 +1348,10 @@ def _run_promote(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = resolve_output_level(parser.parse_args(argv))
     _validate_args(parser, args)
+    if args.camera_type == "rpi":
+        configure_pi_logging(args.debug)
 
     try:
         if args.promote is not None:
@@ -1363,7 +1375,7 @@ def main(argv: list[str] | None = None) -> int:
             discovered, discovery_error = _discover_cameras(args.camera_type)
 
         if interactive and not args.silent:
-            print(f"{TOOL_NAME} - {args.camera_type}")
+            print(f"{TOOL_NAME} {VERSION} | {args.camera_type}")
             print("No camera stream is opened by this program.")
             if discovery_error:
                 print(f"Hardware discovery unavailable: {discovery_error}")
@@ -1392,7 +1404,11 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         if not args.silent:
-            _print_config(snapshot, target, args.camera_type, sources)
+            if args.verbose:
+                _print_config(snapshot, target, args.camera_type, sources)
+            else:
+                print(f"{TOOL_NAME} {VERSION} | {args.camera_type} | {selected_key or 'camera defaults'}")
+                print(f"Configuration target: {target}")
 
         if interactive and not args.force:
             if not input_yes_no("Commit configuration", default=False):
@@ -1413,6 +1429,8 @@ def main(argv: list[str] | None = None) -> int:
 
     except (CameraConfigError, FileNotFoundError, FileExistsError, KeyError) as exc:
         print(f"{TOOL_NAME}: error: {exc}", file=sys.stderr)
+        if args.debug:
+            traceback.print_exc()
         return 2
 
 

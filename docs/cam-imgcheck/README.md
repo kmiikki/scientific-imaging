@@ -1,4 +1,4 @@
-# Cam-imgcheck v0.2.1
+# Cam-imgcheck v0.3.0
 
 Check Raspberry Pi CSI camera exposure settings and still-image brightness.
 The launcher is under `apps/capture/rpi/cam-imgcheck/`; its `source/` subdirectory
@@ -31,12 +31,21 @@ T displays measurements and Q/Esc exits.
 
 ![LIVE FAST and the compact shortcut bar using synthetic camera pixels](live-fast.png)
 
-![Paused main view and the expanded keyboard guide using synthetic camera pixels](paused-help.png)
+![Paused main view and the expanded keyboard guide using synthetic camera pixels](sharpness-paused-help.png)
 
 [Keyboard comparison at normal window sizes](../testing/PHASE_1_ACCEPTANCE.md#visual-comparison-for-the-operator)
 
 | Key | Action |
 |---|---|
+| Z | Show or hide the Laplacian variance history. |
+| N | Change the graph measurement between the active analysis area and the full field. |
+| 6 | Move the sharpness graph to the next corner. |
+| 4 / 5 | Decrease or increase the sharpness graph background opacity. |
+| Backspace | Clear the graph and its observed maximum. |
+| H | Show or hide the histogram. |
+| Y | Move the histogram to the next corner. |
+| 7 / 8 | Decrease or increase the histogram background opacity in overlay mode. |
+| D / J | Change the histogram background with D or channels with J. |
 | X | Toggle LIVE FAST / LIVE VERIFIED. |
 | P | Hold the displayed live frame. Press P again for current live frames. |
 | S in LIVE | Capture and save a new settled main still. |
@@ -64,6 +73,38 @@ ROI lookup and relative outputs remain working-directory based. `roi.json` looku
 uses current, parent and grandparent directories; an invalid nearest file is not
 silently skipped. A bundled example is
 `apps/capture/rpi/cam-imgcheck/source/examples/cam-imgcheck/roi.json`.
+
+## Focus with sharpness history
+
+Start the optional graph with Z or `--sharpness-history`. The graph starts
+at the top left and the visible histogram at the bottom right. The controls work
+independently. If both use the same corner and the image has room, the sharpness
+graph is drawn inward from the histogram. Use `--sharpness-position` and
+`--sharpness-opacity` to set the initial graph corner and background coverage.
+Use `--sharpness-seconds 30` to change the 60 s window.
+The horizontal axis is host monotonic elapsed time relative to the right edge
+(`0 s`). The graph samples up to five times per second. It displays the latest
+Laplacian variance and the highest observed value since the last reset, even
+after that peak has scrolled out of view. The displayed numbers are rounded to whole values with
+thousands separators. The sampled values retain their full precision.
+
+Use N or `--sharpness-scope fov` to measure the full image while an ROI is active.
+The default follows the active analysis region and uses the full field if there is
+no active ROI. Changing the measurement area, native stream geometry, or
+FAST/VERIFIED setting clears the history. Rotation and view zoom leave the
+measurement pixels unchanged. The graph holds while paused or reviewing a still,
+and elapsed time advances when live preview resumes.
+
+Focus on a textured, stationary target with fixed exposure, gain and lighting.
+Keep the same native stream and region while comparing values. LIVE FAST uses
+lores pixels and LIVE VERIFIED uses main pixels. A flat or very small region
+can give a zero or unavailable value. Peak variance is a relative focusing aid.
+
+Version 0.3.0 also supports `-v` / `--verbose` for configuration and timing and
+`--debug` for backend diagnostics. Ordinary output keeps control summaries,
+save results, warnings and errors.
+
+![LIVE FAST with the sharpness history and RGB+GRAY histogram on a synthetic focusing chart](live-sharpness.png)
 
 ## WYSIWYG and limitations
 
@@ -115,6 +156,7 @@ Run the camera-free application regressions from the repository root:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -IB apps/capture/rpi/cam-imgcheck/source/tests/rpi_imgcheck/test_imgcheck.py
+PYTHONDONTWRITEBYTECODE=1 python3 -IB apps/capture/rpi/cam-imgcheck/source/tests/rpi_imgcheck/test_sharpness_history.py
 ```
 
 The detailed bundle guides use `apps/capture/rpi/cam-imgcheck/source/` as their root:

@@ -1,6 +1,6 @@
 # SPi pre-release scientific and installation contracts
 
-See the [79-command version and grayscale ledger](../installation/APPLICATION_VERSIONS.md)
+See the [version and grayscale ledger](../installation/APPLICATION_VERSIONS.md)
 and the [platform matrix](../installation/PLATFORM_MATRIX.md). Camera tests in the
 matrix describe the named sensor, application version and data path. Installation
 and diagnostics establish deployment, interpreter and payload integrity.
@@ -26,7 +26,7 @@ The established exceptions below have different scientific or display meanings.
 | rgb-histograms.py | Historical 8-bit OpenCV video-luma proxy (0.299 R, 0.587 G, 0.114 B, quantized) for its separate BW histogram and threshold counts. R/G/B histogram bins are independent. | BW bins, plots and low/high counts would differ. The validated reference defines this historical exception. |
 | rgbsplit.py | Separate tinted channels plus a historical OpenCV-weighted 8-bit BW rendering. bw-rgbsplit produces independent native-depth channel planes. | The BW image changes; RGB reconstruction is independent of this rendering. |
 | grayness.py | Three 256-bin unnormalized marginal 8-bit histograms and mean squared difference between their counts. Threshold 2000 in the original count-squared scale. | Equal marginals do not imply R=G=B per pixel. The score depends on image size and bin populations. The revised message describes the observed distributions. |
-| cam-imgcheck 0.1.3 | Validated 8-bit OpenCV conversion for the legacy GRAY histograms, exposure/photometry and WYSIWYG comparison, and the internal focus metric. | Changes existing reported levels and thresholds. The private bundle and its autofocus state machine retain the accepted source hashes. Relabeling or offering an arithmetic histogram would need independent validation. |
+| cam-imgcheck | Validated 8-bit OpenCV conversion for the legacy GRAY histograms, exposure/photometry and WYSIWYG comparison, and the internal focus metric. | Changes existing reported levels and thresholds. The private bundle and its autofocus state machine retain the accepted source hashes. Relabeling or offering an arithmetic histogram would need independent validation. |
 | autoexp-rpi.py, autoexp-usb.py | OpenCV 8-bit exposure brightness, clipping and related ROI diagnostics. These are camera-control objectives. | Changes the exposure selected on coloured targets and invalidates the previously tested calibration thresholds. |
 | roi-sharpness-rpi.py, campreview-usb.py | OpenCV 8-bit grayscale for Laplacian focus/preview measurement; an optional monochrome display conversion is also available in USB Preview. | Changes contrast weights in the focus score and can change lens selection. |
 | ROI camera editors and ROI select | Weighted grayscale where requested for the view or image export. The ROI JSON coordinates are independent of that choice. | Changes rendered/exported pixels. Use the colour acquisition as the scientific source. |

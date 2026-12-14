@@ -14,6 +14,7 @@ import signal
 import sys
 import threading
 import time
+import traceback
 
 HERE = Path(__file__).resolve().parent
 HELPERS = HERE / 'rpi_timelapse'
@@ -28,10 +29,11 @@ from preview import TimelapsePreview
 from storage import SessionStore, preflight
 from motion import MotionObserver
 from camera_shared.config_discovery import discover
+from camera_shared.terminal_output import add_output_arguments, configure_pi_logging, resolve_output_level
 from capture_common.files import read_json
 from tlcam.schedule import load_csv, validate as validate_schedule
 
-VERSION = '1.0.2'
+VERSION = '1.0.3'
 
 
 def positive(text):
@@ -57,8 +59,7 @@ def number(text):
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    p.add_argument('--debug', action='store_true', help='show request, preview and libcamera diagnostics')
-    p.add_argument('-v', '--verbose', action='store_true', help='show resolved camera and stream settings')
+    add_output_arguments(p)
     p.add_argument('--quiet', action='store_true', help='omit per-image terminal rows')
     p.add_argument('--version', action='version', version='tlcam-rpi.py ' + VERSION)
     p.add_argument('-i', '--interactive', action='store_true', help='prompt for camera and timelapse settings')
@@ -138,7 +139,7 @@ def parser():
 
 def parse_args(argv=None):
     p = parser()
-    args = p.parse_args(argv)
+    args = resolve_output_level(p.parse_args(argv))
     if args.iso is not None:
         try:
             args.gain = iso_to_analogue_gain(args.iso)
@@ -374,7 +375,7 @@ def print_image_row(row, digits, day_and_zone):
 
 def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
         sync=None, fraction=get_sec_fractions, preview_factory=TimelapsePreview):
-    os.environ.setdefault('LIBCAMERA_LOG_LEVELS', '*:DEBUG' if args.debug else '*:WARN')
+    configure_pi_logging(args.debug)
     cameras = still.rc.camera_rpi.discover_cameras(index=args.camera, device=args.device) if cameras is None else cameras
     if args.list_cameras:
         still.rc._print_cameras(cameras)
@@ -457,6 +458,7 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
         if args.verbose or args.debug:
             print('Config sources:', ', '.join(map(str, [*config['sources'], *sources])) or 'defaults/CLI')
             print('Stream configuration:', json.dumps(cap.actual_configuration, default=str))
+            print('Sensor mode:', json.dumps(still.json_safe(config['mode']), default=str))
             print('Requested controls:', json.dumps(cap.requested_controls(), default=str))
         if args.debug:
             print('First request:', json.dumps(cap.metadata, default=str))
@@ -664,6 +666,8 @@ def run(args, *, factory=None, cameras=None, clock_factory=SessionClock,
     except Exception as exc:
         reason = 'runtime_error'
         print('ERROR:', exc, file=sys.stderr)
+        if args.debug:
+            traceback.print_exc()
         exit_code = 1
     finally:
         signal.signal(signal.SIGINT, old_signal)

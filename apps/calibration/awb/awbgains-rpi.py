@@ -17,6 +17,7 @@ import math
 import os
 import sys
 import time
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -37,8 +38,9 @@ from awb_preview import neutral_reference_view
 from awb_measurement import make_configuration, config_record, collect_samples
 from awb_images import save_trial_images
 from camera_shared.image_metadata import capture_metadata, resolve_attribution
+from camera_shared.terminal_output import add_output_arguments, configure_pi_logging, resolve_output_level
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 WINDOW = "AWB gains | Picamera2"
 
 
@@ -161,7 +163,7 @@ class AWBApp:
         self.trials = []
         self.last_stats = "Press S to measure, R for roi.json, M for auto/optimize"
         if path:
-            self.load_json_roi(verbose=True)
+            self.load_json_roi(verbose=getattr(args, "verbose", False))
         directory = Path(__file__).resolve().parent
         helpers = directory / "rpi_preview"
         if not (helpers / "camera_rpi.py").is_file():
@@ -221,6 +223,11 @@ class AWBApp:
             print(f"Analogue gain: {self.analogue_gain:g} (requested, fixed)")
             print(f"Capture      : {self.width} x {self.height}, RGB888, {getattr(self.args, 'capture_mode', 'preview')} configuration")
             print(f"ROI          : {roi_text(self.roi, self.width, self.height)}")
+            if getattr(args, "verbose", False):
+                print("Stream configuration:", json.dumps(self.actual_config, default=str))
+                print(f"Settling: {args.settle_s:g} s after match, {args.settle_frames} matching frames")
+            if getattr(args, "debug", False):
+                print("Startup request metadata:", json.dumps(self.last_metadata, default=str))
             print("R JSON/manual | mouse drag = manual ROI | O reset | M switch mode | S start | V overlay | G neutral reference | ESC quit")
             self.show_overlay = True
         except Exception:
@@ -262,12 +269,12 @@ class AWBApp:
         path = find_roi_json(self.args.roi_file)
         if path is None:
             if verbose:
-                print("No roi.json C-P-GP; use manual ROI")
+                print("ROI source: manual (no roi.json discovered)")
             return False
         try:
             roi, mapping = roi_from_json(path, self.width, self.height, self.args.roi_relative)
         except ValueError as ex:
-            print(f"ROI JSON not active: {ex}")
+            print(f"WARNING: ROI JSON not active: {ex}", file=sys.stderr)
             return False
         self.json_roi = roi
         self.json_roi_path = path
@@ -778,6 +785,7 @@ def main():
     p.add_argument("--legacy-copyright", action="store_true",
                    help="Use Artist as Copyright when no independent notice is configured.")
     p.add_argument("--version", action="version", version=VERSION)
+    add_output_arguments(p)
     p.add_argument("--max-saturation", type=float, default=.01, help="Maximum proportion pixels with any channel >=250")
     p.add_argument("--output", type=Path, default=Path("."))
     p.add_argument("--plots", action="store_true", help="Post-capture optimization, gain/CI and verification figures")
@@ -794,7 +802,7 @@ def main():
     p.add_argument("--stable-light", action="store_true", help="Declare controlled illumination; required for normal TI, not proof of assumptions")
     p.add_argument("--grayness", action="store_true", help="Normalized RGB histograms/MSE on verification frames (or auto samples)")
     p.add_argument("--self-test", action="store_true", help="Run headless logic tests, no Raspberry Pi required")
-    args = p.parse_args()
+    args = resolve_output_level(p.parse_args())
     if args.plot_all:
         args.plots = True
         args.grayness = True
@@ -842,7 +850,7 @@ def main():
         p.error("Numeric parameters must be finite")
     if args.gain_tolerance <= 0 or args.control_timeout_s <= args.settle_s:
         p.error("Require gain-tolerance>0 and control-timeout-s>settle-s")
-    os.environ.setdefault("LIBCAMERA_LOG_LEVELS", "*:ERROR")
+    configure_pi_logging(args.debug)
     app = None
     try:
         app = AWBApp(args)
@@ -850,6 +858,8 @@ def main():
     except KeyboardInterrupt:
         print("Interrupted; closing camera")
     except (ImportError, OSError, RuntimeError, ValueError) as exc:
+        if args.debug:
+            traceback.print_exc()
         p.exit(1, f"awbgains-rpi: {exc}\n")
     finally:
         if app is not None:

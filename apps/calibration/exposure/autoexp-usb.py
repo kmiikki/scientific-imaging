@@ -141,6 +141,7 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -153,6 +154,7 @@ if str(_SHARED_ROOT) not in sys.path:
 from camera_shared.camera_session import encode_image
 from camera_shared.image_metadata import capture_metadata, resolve_attribution
 from capture_common.files import atomic_bytes
+from camera_shared.terminal_output import resolve_output_level
 
 # Suppress a harmless GTK/ATK accessibility bridge warning that can appear
 # when OpenCV HighGUI creates the preview window on some Linux desktops.
@@ -163,7 +165,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-VERSION = "0.13.1"
+VERSION = "0.13.2"
 PROGRAM_NAME = "autoexp-usb.py"
 DEFAULT_PREFIX = "autoexp-usb"
 PREVIEW_WINDOW_NAME = "Auto exposure - ROI preview"
@@ -533,7 +535,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--copyright', help='optional independent copyright notice')
     parser.add_argument('--legacy-copyright', action='store_true',
                         help='use Artist as Copyright when no independent notice is supplied')
-    return parser.parse_args()
+    parser.add_argument("--debug", action="store_true", help="include verbose output, backend information and tracebacks")
+    return resolve_output_level(parser.parse_args())
 
 
 def run_v4l2(device: str, extra: list[str]) -> str:
@@ -1768,6 +1771,8 @@ def save_result_images(image_path, roi_path, frame, roi, args, measurement):
 
 def main() -> int:
     args = parse_args()
+    if args.debug:
+        print("Backend:", "DirectShow" if sys.platform == "win32" else "V4L2")
     cap: cv2.VideoCapture | None = None
 
     try:
@@ -2940,6 +2945,8 @@ def main() -> int:
         return 130
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
+        if args.debug:
+            traceback.print_exc()
         return 1
     finally:
         if cap is not None:

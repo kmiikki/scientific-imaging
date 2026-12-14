@@ -1,15 +1,18 @@
 """English CLI for real USB capture, read-only checks and deterministic simulation."""
 import argparse
+import traceback
 from pathlib import Path
 import json
 import sys
 from tlcam import __version__
 from tlcam.config import resolve, read_json, camera_complete, preflight_output
+from camera_shared.terminal_output import add_output_arguments, resolve_output_level
 from capture_common.values import ConfigError, human_time, nominal_time, number, seconds
 
 
 def parser():
     p = argparse.ArgumentParser(description="USB timelapse capture, configuration checking and scheduling simulation", allow_abbrev=False)
+    add_output_arguments(p)
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument("-t", "--tlconfig", type=Path,help="tlcam.json app/preview overlay after GP/P/WD")
     p.add_argument("-c", "--camera", type=Path, help="Camera configuration FILE (not VID:PID)")
@@ -137,13 +140,16 @@ def overrides(args):
     return result
 
 
-def summary(resolved, out=sys.stdout):
+def summary(resolved, out=sys.stdout, *, verbose=False):
     s = resolved.settings
     c, o = s["capture"], s["output"]
     count = 10**o["digits"] - o["first_number"]
     print(f"tlcam-usb.py {__version__}", file=out)
-    for path in resolved.sources:print("Config: "+str(path),file=out)
-    if resolved.roi_status:print("ROI resource: "+resolved.roi_status["status"],file=out)
+    if verbose:
+        print("Config sources: " + (", ".join(map(str, resolved.sources)) or "defaults/CLI"), file=out)
+        if resolved.roi_status:
+            print("ROI resource: " + resolved.roi_status["status"], file=out)
+        print("Resolved settings: " + json.dumps(s, default=str), file=out)
     interval_text = 'none' if c['interval_s'] is None else f"{seconds(c['interval_s']):f} s"
     print("\nTiming", file=out)
     print(f"Initial interval: {interval_text}; timing: {c['timing_mode']}", file=out)
@@ -195,7 +201,7 @@ def summary(resolved, out=sys.stdout):
     print(f"Image format: {o['format'].upper()}" +
           (f", quality {o['jpeg_quality']}" if o['format']=='jpg' else ''),file=out)
     pp=s['preview'];effective='roi' if pp['view']!='fov' and s['roi'] else 'fov'
-    print(f"Preview: {'enabled' if pp['enabled'] else 'disabled'}, {pp['max_fps']:g} fps, width {pp['width'] or 'legacy 960x720 canvas'}, {pp['view']} -> {effective}; ROI {'available' if s['roi'] else 'unavailable'}",file=out)
+    print(f"Preview: {'enabled' if pp['enabled'] else 'disabled'}, {pp['max_fps']:g} fps, width {pp['width'] or 'legacy 960x720 canvas'}, {pp['view']} -> {effective}; ROI {'active' if s['roi'] else 'none'}",file=out)
     print('MOTION: legacy '+('configured' if motion else 'off')+'; canonical resources loaded explicitly before program',file=out)
     print('PROGRAM: manual startup; camera-program commands available after source ready',file=out)
     if resolved.warnings or resolved.deferred:
@@ -207,7 +213,7 @@ def summary(resolved, out=sys.stdout):
 
 
 def main(argv=None):
-    args = parser().parse_args(argv)
+    args = resolve_output_level(parser().parse_args(argv))
     try:
         explicit = overrides(args)
         readonly = args.check or args.simulate or args.show_settings
@@ -220,7 +226,7 @@ def main(argv=None):
             print(json.dumps(r.document(), indent=2, ensure_ascii=False, allow_nan=False))
             return 0
         if args.check or args.simulate:
-            summary(r, sys.stderr if args.simulate else sys.stdout)
+            summary(r, sys.stderr if args.simulate else sys.stdout, verbose=args.verbose)
         if args.check:
             print("\nFile checks passed. No camera was opened and no files were written.")
             return 0
@@ -238,10 +244,12 @@ def main(argv=None):
             r = setup(r, locked=explicit)
         preflight_output(r.settings['output'], force=r.force)
         from tlcam.runtime import run
-        return run(r)
+        return run(r, verbose=args.verbose, debug=args.debug)
     except (EOFError, KeyboardInterrupt):
         print("\nSetup cancelled.", file=sys.stderr)
         return 130
     except (ValueError, OSError, KeyError, TypeError, RuntimeError, ImportError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        if args.debug:
+            traceback.print_exc()
         return 2

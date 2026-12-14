@@ -15,6 +15,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE if (HERE/'camera_shared'/'__init__.py').is_file() else HERE.parents[2]
@@ -28,11 +29,12 @@ sys.modules[spec.name] = still
 spec.loader.exec_module(still)
 
 from camera_shared.iso import iso_to_analogue_gain
+from camera_shared.terminal_output import add_output_arguments, configure_pi_logging, resolve_output_level
 from vrecorder import video_config
 from rpi_vrecorder_le.recording import Recorder, jsonable, seconds
 from rpi_vrecorder_le.preview import Preview
 
-VERSION = '1.0'
+VERSION = '1.0.1'
 
 
 def positive(text):
@@ -52,6 +54,7 @@ def nonnegative(text):
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument('--version', action='version', version='vrecorder-le-rpi.py '+VERSION)
+    add_output_arguments(p)
     p.add_argument('-i', '--interactive', action='store_true', help='prompt for camera, controls and mode')
     p.add_argument('--config', type=Path, help='rpicam.json; otherwise GP/P/WD discovery')
     p.add_argument('--video-config', type=Path, help='existing LE video.json overlay')
@@ -90,7 +93,7 @@ def parse_args(argv=None):
     p.add_argument('--auto-record', action='store_true')
     p.add_argument('--ffmpeg', default='ffmpeg', help='FFV1 read-only verification tool')
     p.add_argument('--ffprobe', default='ffprobe', help='FFV1 packet/PTS inspection tool')
-    args = p.parse_args(argv)
+    args = resolve_output_level(p.parse_args(argv))
     if args.camera_number is not None and args.camera_number < 1:
         p.error('--camera-number must start at 1')
     if args.iso is not None:
@@ -258,6 +261,7 @@ def command(recorder, preview, line, duration):
 
 
 def run(args, *, cameras=None, factory=None, preview_factory=Preview):
+    configure_pi_logging(args.debug)
     cameras = still.rc.camera_rpi.discover_cameras(index=args.camera, device=args.device) if cameras is None else cameras
     if args.list_cameras:
         still.rc._print_cameras(cameras); return 0
@@ -338,7 +342,14 @@ def run(args, *, cameras=None, factory=None, preview_factory=Preview):
                                   enabled=options['preview'], width=options['preview_width'],
                                   fps=options['preview_fps'], view=view,
                                   text_style=args.text_style, headless=args.headless)
-        print(f'Source: {camera["name"]}, {resolution[0]}x{resolution[1]} RGB888 @ {args.fps:g} fps', flush=True)
+        print(f'VRECORDER LE RPi {VERSION} | {camera["name"]}, {resolution[0]}x{resolution[1]} RGB888 @ {args.fps:g} fps', flush=True)
+        if args.verbose:
+            print('Config sources:', ', '.join(sources) or 'defaults/CLI')
+            print('Sensor mode:', json.dumps(jsonable(mode)))
+            print('Stream configuration:', json.dumps(cap.actual_configuration, default=str))
+            print('Requested controls:', json.dumps(cap.requested_controls(), default=str))
+        if args.debug:
+            print('Startup request metadata:', json.dumps(cap.metadata, default=str))
         print('Recording: FFV1 v3/MKV, bgr0 lossless; PTS from SensorTimestamp.', flush=True)
         print('Commands: start [duration SECONDS], stop, status, preview on/off/status/width/fps, recording fov/roi, roi show/load FILE, close.', flush=True)
         print('Preview: V/Space ROI/FOV, F fullscreen, T text, Q/Esc close preview only.', flush=True)
@@ -430,7 +441,8 @@ def run(args, *, cameras=None, factory=None, preview_factory=Preview):
         if recorder is not None:
             cleanup(recorder.close)
         if preview is not None:
-            cleanup(lambda: print('Preview diagnostics:', json.dumps(preview.status()), flush=True))
+            if args.verbose:
+                cleanup(lambda: print('Preview diagnostics:', json.dumps(preview.status()), flush=True))
             cleanup(preview.close)
         if cap is not None:
             cleanup(cap.release)
@@ -444,6 +456,8 @@ def main(argv=None):
         return run(args)
     except Exception as exc:
         print('VRECORDER LE RPi failed: '+str(exc), file=sys.stderr, flush=True)
+        if args.debug:
+            traceback.print_exc()
         return 1
 
 

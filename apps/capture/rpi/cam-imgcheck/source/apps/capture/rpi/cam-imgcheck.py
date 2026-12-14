@@ -2,10 +2,12 @@
 """Scientific Imaging: inspect and save verified still images from one CSI camera."""
 import argparse
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import sys
+import traceback
 from time import perf_counter_ns
 
 
@@ -20,6 +22,8 @@ def arguments(argv=None):
     from imgcheck import ISP_NAMES, VERSION
     p = argparse.ArgumentParser(description=__doc__,formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     p.add_argument('--version',action='version',version=f'cam-imgcheck.py {VERSION}')
+    p.add_argument('-v','--verbose',action='store_true',help='show configuration, sensor mode and timing details')
+    p.add_argument('--debug',action='store_true',help='include verbose output, camera logs and request diagnostics')
     p.add_argument('--list-cameras',action='store_true',help='list detected CSI cameras and exit')
     p.add_argument('-i','--interactive',action='store_true',help='enable the selection menu on a terminal (also opened automatically for multiple CSI cameras)')
     g=p.add_mutually_exclusive_group()
@@ -32,7 +36,7 @@ def arguments(argv=None):
     g=p.add_mutually_exclusive_group()
     g.add_argument('--shutter',type=int,metavar='US',help='manual ExposureTime in integer microseconds, 1..1000000 within mode range; otherwise configuration/AE')
     g.add_argument('--ae','--auto-exposure',action='store_true',help='enable automatic exposure time; may combine with fixed AG')
-    p.add_argument('--ag',type=float,help='positive analogue gain multiplier within selected camera limits; otherwise configuration or automatic under AE')
+    p.add_argument('--ag',type=float,help='positive analog gain multiplier within selected camera limits; otherwise configuration or automatic under AE')
     g=p.add_mutually_exclusive_group()
     g.add_argument('--awb','--auto-wb',action='store_true',help='enable automatic white balance; otherwise use configuration or AWB')
     g.add_argument('--awbgains','--colour-gains',metavar='R,B',type=lambda t:csv_values(t,2,float),help='manual positive red,blue multipliers within camera ColourGains range')
@@ -61,6 +65,14 @@ def arguments(argv=None):
     h=p.add_mutually_exclusive_group()
     h.add_argument('--histogram',action='store_true',help='show selected histogram channels')
     h.add_argument('--hide-histogram',action='store_true',help='start with panel hidden; H restores selected channels')
+    p.add_argument('--sharpness-history',action='store_true',help='show the live Laplacian variance graph (GUI Z)')
+    p.add_argument('--sharpness-seconds',type=int,default=60,metavar='SECONDS',help='sharpness history duration, 1..300 seconds')
+    p.add_argument('--sharpness-scope',choices=('active','fov'),default='active',
+                   help='measure the active analysis area or full field (GUI N)')
+    p.add_argument('--sharpness-position',choices=('bottom-right','bottom-left','top-left','top-right'),
+                   default='top-left',help='sharpness graph corner (GUI 6)')
+    p.add_argument('--sharpness-opacity',type=int,metavar='PERCENT',default=76,
+                   help='sharpness graph background coverage, 0..100 percent (GUI 4/5)')
     p.add_argument('--display-width',type=int,default=960,help='positive maximum displayed image width in pixels')
     p.add_argument('--display-height',type=int,default=620,help='positive maximum displayed image height in pixels')
     p.add_argument('--output-dir','-o',type=Path,default=Path('.'),help='destination directory for accepted stills and JSON')
@@ -84,6 +96,7 @@ def arguments(argv=None):
     p.add_argument('--aperture',type=float,metavar='F',help='positive finite user-reported f-number (metadata only)')
     p.add_argument('--once',action='store_true',help='headless: capture and save one verified still')
     a=p.parse_args(argv)
+    a.verbose=a.verbose or a.debug
     a.no_live=a.start_mode=='review'
     if a.once and (a.no_live or a.save_reference):
         p.error('--once cannot review a displayed reference or start in REVIEW')
@@ -101,6 +114,10 @@ def arguments(argv=None):
         if not sep or not math.isfinite(value) or name not in ISP_NAMES or name in a.isp_values:
             p.error('Invalid or repeated --isp control: '+name)
         a.isp_values[name]=value
+    if not 1<=a.sharpness_seconds<=300:
+        p.error('--sharpness-seconds requires 1..300')
+    if not 0<=a.sharpness_opacity<=100:
+        p.error('--sharpness-opacity requires 0..100')
     if not 0<=a.hist_opacity<=100:
         p.error('--hist-opacity requires 0..100')
     if not 0<a.ev_step<=3:
@@ -154,6 +171,17 @@ def select_camera(cameras,args,ask=input):
 
 
 def run(args, *, cameras=None, factory=None, gui=None):
+    from imgcheck import VERSION
+
+    if args.debug:
+        os.environ['LIBCAMERA_LOG_LEVELS'] = '*:DEBUG'
+    else:
+        os.environ.setdefault('LIBCAMERA_LOG_LEVELS', '*:WARN')
+    logger = logging.getLogger('picamera2')
+    logger.setLevel(logging.DEBUG if args.debug else logging.WARNING)
+    if args.debug and not logger.hasHandlers():
+        logger.addHandler(logging.StreamHandler())
+
     from rpi_still.rpi_still_backend import StillCapture, rc
     from imgcheck.regions import Regions, scaler_crop
     from imgcheck.review import Session, set_isp
@@ -212,10 +240,20 @@ def run(args, *, cameras=None, factory=None, gui=None):
             cap.set_white_balance(False,*gains,verify=False)
             cap.read(record_preview=False)
         regions=Regions(size,manual=args.roi_px,relative=args.roi_relative,file=args.roi_file,
-                        source=args.roi_source,camera_id=camera.get('id'),camera_model=camera.get('model'),
-                        camera_crop=scaler_crop(cap.metadata))
-        print('JSON ROI:',regions.json.path if regions.json else 'not found (C/P/GP)')
-        print('Camera:',camera,'sensor mode:',mode,'ROI:',regions.active.source,regions.active.xywh)
+                        source=args.roi_source,camera_id=camera.get('id'),camera_model=camera.get('model'),camera_crop=scaler_crop(cap.metadata))
+        print(f'Cam-imgcheck {VERSION} | {camera["model"]} #{camera["num"]} | '
+              f'{size[0]}x{size[1]} | ROI: {regions.active.source} {regions.active.xywh}')
+        print(f'Settings: shutter {cap.metadata.get("ExposureTime", "unknown")} us, '
+              f'analog gain {cap.metadata.get("AnalogueGain", "unknown")}, '
+              f'color gains {cap.metadata.get("ColourGains", "unknown")}')
+        if args.verbose:
+            print('Config sources:', ', '.join(map(str, sources)) or 'defaults/CLI')
+            print('Settings:', json.dumps(settings, default=str))
+            print('Sensor mode:', json.dumps(rc._diagnostic_json(mode), default=str))
+            print('Stream configuration:', json.dumps(cap.picam.camera_configuration(), default=str))
+            print('JSON ROI:', regions.json.path if regions.json else 'none')
+        if args.debug:
+            print('Startup request metadata:', json.dumps(rc._diagnostic_json(cap.metadata), default=str))
         regions.capture_area(args.capture)
         if args.view=='roi' and regions.active.source=='fov':
             raise ValueError('ROI view requires an active ROI')
@@ -243,17 +281,29 @@ def run(args, *, cameras=None, factory=None, gui=None):
             shot=session.take()
             shot.timing.update(display_ns=None,gui_event_ns=None,cycle_ns=perf_counter_ns()-start)
             image,timing=session.save()
-            print('Saved',image,'timing_ns',json.dumps(timing))
+            print('Saved', image)
+            if args.verbose:
+                print('Capture timing (ns):', json.dumps(timing))
         else:
+            print('Preview controls: ? help, Space review, S save, Esc close.')
             (gui or run_gui)(session)
     finally:
         cap.release()
 
 
-if __name__=='__main__':
+def main(argv=None):
+    args = arguments(argv)
     try:
-        run(arguments())
+        run(args)
     except KeyboardInterrupt:
-        sys.exit(130)
-    except (ValueError,RuntimeError,OSError,ImportError,EOFError) as exc:
-        sys.exit(f'cam-imgcheck: {exc}')
+        return 130
+    except (ValueError, RuntimeError, OSError, ImportError, EOFError) as exc:
+        print(f'cam-imgcheck: {exc}', file=sys.stderr)
+        if args.debug:
+            traceback.print_exc()
+        return 1
+    return 0
+
+
+if __name__=='__main__':
+    sys.exit(main())

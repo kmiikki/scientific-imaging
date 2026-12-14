@@ -8,6 +8,7 @@ import argparse, csv, hashlib, math, os, re, sys, time, json, struct, signal
 from dataclasses import dataclass, asdict
 from datetime import datetime
 from pathlib import Path
+import traceback
 _HERE = Path(__file__).resolve().parent
 _SHARED_ROOT = (_HERE if (_HERE/'camera_shared'/'__init__.py').is_file()
                 else _HERE.parents[1] / 'capture' / 'usb')
@@ -19,10 +20,11 @@ from camera_shared.dataset_metadata import portable_request_metadata
 from camera_shared.image_metadata import capture_metadata, public_camera_identity, resolve_attribution
 from capture_common.files import atomic_bytes
 from camera_shared.iso import iso_to_analogue_gain
+from camera_shared.terminal_output import configure_pi_logging, resolve_output_level
 import cv2
 import numpy as np
 import matplotlib.pyplot as plt
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 PROGRAM_NAME = "autoexp-rpi.py"
 DEFAULT_PREFIX = "autoexp"
 PREVIEW_WINDOW_NAME = "EXP Raspberry Pi - ROI preview"
@@ -369,7 +371,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--copyright', help='optional independent copyright notice')
     parser.add_argument('--legacy-copyright', action='store_true',
                         help='use Artist as Copyright when no independent notice is supplied')
-    return parser.parse_args()
+    parser.add_argument("--debug", action="store_true", help="include verbose output, camera logs and technical diagnostics")
+    return resolve_output_level(parser.parse_args())
 
 def validate_control_value(info: ControlInfo, value: int, label: str) -> None:
     if info.minimum is not None and value < info.minimum:
@@ -2337,6 +2340,7 @@ def main():
     args = parse_args(); camera = None; run_dir = None; measurements = []
     exit_code = 0
     cleanup_interrupted = [False]
+    configure_pi_logging(args.debug)
     try:
         rules = validate_args(args)
         roi_file = find_roi_json(args.roi_file)
@@ -2353,6 +2357,13 @@ def main():
         prepared = backend.prepare()
         if prepared is None: return 0
         seed,size = prepared
+        print(f'EXP Raspberry Pi {VERSION} | CSI #{args.camera}, {size[0]}x{size[1]} | '
+              f'seed {seed/1000:g} ms, analog gain {backend.gain:g}')
+        if args.verbose:
+            print('Stream configuration:', json.dumps(backend.config, default=str))
+            print('Exposure limits:', json.dumps(asdict(backend.info), default=str))
+        if args.debug:
+            print('Seed request metadata:', json.dumps(backend.seed_metadata, default=str))
         rw,rh,description,maximum = resolve_requested_roi(args)
         if roi_file:
             roi,mapping = roi_from_json(roi_file,*size,args.roi_relative)
@@ -2413,7 +2424,10 @@ def main():
     except KeyboardInterrupt:
         print('Stopped by user',file=sys.stderr); exit_code = 130
     except Exception as exc:
-        print(f'ERROR: {exc}',file=sys.stderr); exit_code = 1
+        print(f'ERROR: {exc}', file=sys.stderr)
+        if args.debug:
+            traceback.print_exc()
+        exit_code = 1
     finally:
         # Do not interrupt Picamera2 halfway through close()/thread.join().
         # Preserve SIGINT intent and report exit 130 after resources are closed.

@@ -35,7 +35,7 @@ def main_crop(metadata):
 def roi_source(args, settings, camera=None):
     """USB priority: disable > explicit file > embedded config > discovered JSON > centered."""
     if args.fov or (settings.get('use_roi') is False and args.roi is None):
-        return None, None, None, ['ROI disabled']
+        return None, None, None, []
     path = None
     data = settings.get('roi')
     if args.roi is not None or data is None:
