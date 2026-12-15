@@ -491,6 +491,24 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(stdout.getvalue().count('Scientific Imaging |'), 2)
         self.assertNotEqual(Path.cwd(), self.root)
 
+    def test_launcher_main_menu_adapts_to_terminal_width(self):
+        entry = m.catalog()['roi-info.py']
+        actions = ['a. All installed', 's. Search', 'w. Working directory',
+                   'c. Change directory', '0. Exit']
+        cwd = self.root / 'a measurement working directory' / 'another folder'
+        for width, action_rows in ((32, 5), (48, 3), (80, 2), (120, 1)):
+            with (self.subTest(width=width),
+                  patch.object(m.launcher.shutil, 'get_terminal_size', return_value=os.terminal_size((width, 24))),
+                  patch('builtins.input', return_value='0'), contextlib.redirect_stdout(io.StringIO()) as out):
+                self.assertEqual(m.launcher.menu(lambda: {entry['name']: entry}, cwd, None), 0)
+                lines = out.getvalue().splitlines()
+                self.assertTrue(all(len(line) <= width for line in lines), lines)
+                self.assertIn('3. ROI Tools (1)', lines)
+                rows = lines[-action_rows:]
+                self.assertEqual([action.strip() for row in rows for action in row.split('   ') if action.strip()],
+                                 actions)
+                self.assertTrue(all(row == row.rstrip() for row in rows))
+
     def test_bulk_update_installs_and_refreshes_offline_manuals(self):
         self.python_step('install')
         launcher_entries = {name: m.catalog()[name] for name in ('spi', 'spi-docs')}

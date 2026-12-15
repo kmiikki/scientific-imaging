@@ -1,4 +1,4 @@
-# Cam-imgcheck v0.3.0
+# Cam-imgcheck v0.3.1
 
 Check Raspberry Pi CSI camera exposure settings and still-image brightness.
 The launcher is under `apps/capture/rpi/cam-imgcheck/`; its `source/` subdirectory
@@ -85,8 +85,9 @@ Use `--sharpness-seconds 30` to change the 60 s window.
 The horizontal axis is host monotonic elapsed time relative to the right edge
 (`0 s`). The graph samples up to five times per second. It displays the latest
 Laplacian variance and the highest observed value since the last reset, even
-after that peak has scrolled out of view. The displayed numbers are rounded to whole values with
-thousands separators. The sampled values retain their full precision.
+after that peak has scrolled out of view. Now and Max display rounded whole
+values with thousands separators. They use separate lines in narrow previews,
+leaving the plot height available. Samples retain their full precision.
 
 Use N or `--sharpness-scope fov` to measure the full image while an ROI is active.
 The default follows the active analysis region and uses the full field if there is
@@ -100,11 +101,13 @@ Keep the same native stream and region while comparing values. LIVE FAST uses
 lores pixels and LIVE VERIFIED uses main pixels. A flat or very small region
 can give a zero or unavailable value. Peak variance is a relative focusing aid.
 
-Version 0.3.0 also supports `-v` / `--verbose` for configuration and timing and
-`--debug` for backend diagnostics. Ordinary output keeps control summaries,
+Use `-v` / `--verbose` for configuration and timing and `--debug` for backend
+diagnostics. Ordinary output keeps control summaries,
 save results, warnings and errors.
 
 ![LIVE FAST with the sharpness history and RGB+GRAY histogram on a synthetic focusing chart](live-sharpness.png)
+
+![A 336-pixel live preview of synthetic line pairs, with Now and Max on separate lines above the sharpness plot](sharpness-narrow.png)
 
 ## WYSIWYG and limitations
 

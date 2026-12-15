@@ -1,4 +1,4 @@
-# cam-imgcheck.py 0.3.0
+# cam-imgcheck.py 0.3.1
 
 Commands in this guide run from the bundled `source/` directory. For the repository
 launcher, see the [repository usage guide](../../../../../../../docs/cam-imgcheck/README.md).
@@ -123,6 +123,8 @@ reported numeric Aperture control.
 Enable the graph with Z. Measure the active analysis area, or use N to select
 the full field with an ROI still active. The graph uses the source-stream pixels
 and elapsed host monotonic time. The running maximum is retained until reset.
+Now and Max use separate lines when the combined text is too wide. The graph
+keeps its plotting area and displays rounded whole values with thousands separators.
 Hold exposure, gain, lighting and target detail constant while adjusting focus.
 This metric supports relative focusing comparisons. Measurements resume in live
 mode, and the graph holds during pause and still review. Switching measurement

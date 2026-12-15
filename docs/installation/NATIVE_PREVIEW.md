@@ -2,7 +2,7 @@
 
 The optional `cam-preview` uses the vendored C++ source, the rpicam-apps
 1.12.0 Meson project and the target's libcamera. The application source
-derives from the 0.2.2 baseline. SPi 1.2.3 ships cam-preview 0.2.4.
+derives from the 0.2.2 baseline. SPi 1.2.4 ships cam-preview 0.2.4.
 The test package has a separate content-derived package ID in `PACKAGE.json`.
 The installed payload ID identifies the source, recipe, ABI inputs and prefix.
 Record `cam-preview --version` for the actual rpicam-apps and libcamera builds

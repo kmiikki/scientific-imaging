@@ -1,6 +1,6 @@
 {
   "name": "cam-imgcheck",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "source": "apps/capture/rpi/cam-imgcheck",
   "category": "bin-rpi",
   "entry": "cam-imgcheck.py",
@@ -20,13 +20,13 @@
     "imgcheck.gui",
     "imgcheck.review"
   ],
-  "version_output": "cam-imgcheck.py 0.3.0",
+  "version_output": "cam-imgcheck.py 0.3.1",
   "files": {
     "cam-imgcheck.py": "b431cfc7abcd169a14e7059853ae13aef809cdbf0ff72e6d9f2509cda64fd800",
     "source/apps/capture/rpi/cam-imgcheck.py": "8e2b37b16ec4ffbdfe6ef320f10b438bbfe1fe62369748a3cebf911db9b8ff03",
     "source/apps/roi/editor/roi-camera-rpi.py": "f17f4c7b360c60aee4fe123d38e91b543710ee390a9185ee3b515da2128ae734",
     "source/apps/calibration/focus/roi-sharpness-rpi.py": "bc9f31c14c57bd9b5948f4b3305ab2f52c0f2d65c14371546bccea62e6954800",
-    "source/apps/capture/rpi/imgcheck/__init__.py": "67a61028baa5f963542220b6f77aeb6bf86198a03c055597352bac1dac427857",
+    "source/apps/capture/rpi/imgcheck/__init__.py": "7423687199948d602275a9ff63f2df715d578ff73be974f921dc17d6b57d2042",
     "source/apps/capture/rpi/imgcheck/gui.py": "ab620db179dd3c49614438a5b2f0a99979a26440e2edbb34e8b4619b3b3d8c3a",
     "source/apps/capture/rpi/imgcheck/photometry.py": "c925b27b5a2fd9363bfa168f11843b59ed38f92c0d2538faf220f9c093b1b594",
     "source/apps/capture/rpi/imgcheck/regions.py": "bc11868d3c146f25b7e8ed82415bdaea64ee1f0b2ac5dbd538a897e389c30918",
@@ -59,6 +59,6 @@
     "source/shared/usb-tools/camera_tests_10/roi_common.py": "0e8f0e50a7ee908ab281d12aa62d6ee07b7bcadee60466f3d6ab3ff97d441867",
     "source/apps/capture/usb/camera_shared/image_metadata.py": "7ca29015b711f212824cb6c12b24119b38c3ff14eb738932729ba72e079a7b67",
     "source/apps/capture/usb/camera_shared/dataset_metadata.py": "188eed81ab94ae5a40a9390af68fd4f00398455a62476b1645a990b9b649294c",
-    "source/apps/capture/rpi/imgcheck/sharpness_history.py": "df370ab2d7937854bebf6a9b50c8ee613a4b4214e3615ca5cce9a613ad15a63b"
+    "source/apps/capture/rpi/imgcheck/sharpness_history.py": "de16e2fd2aba2d6811a07fdd548235658f12f71d7f7a664b1d3c792c41783a35"
   }
 }

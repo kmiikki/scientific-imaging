@@ -27,8 +27,8 @@ supported embedded image metadata.
 Use `spi-docs manual`, `spi-docs color` or the corresponding Windows
 `spi-docs.ps1` commands to access the offline PDFs. The desktop shortcuts use the
 system PDF viewer. CLI use in a headless or SSH session reports the local path.
-The [workflow manual](../manuals/Scientific_Imaging_1.2.3_User_Guide.pdf) and
-[color calibration guide](../manuals/Scientific_Imaging_1.2.3_Color_Calibration_Guide.pdf)
+The [workflow manual](https://github.com/kmiikki/scientific-imaging/releases/download/v1.2.3/Scientific_Imaging_1.2.3_User_Guide.pdf) and
+[color calibration guide](https://github.com/kmiikki/scientific-imaging/releases/download/v1.2.3/Scientific_Imaging_1.2.3_Color_Calibration_Guide.pdf)
 are also included in the repository.
 
 ## Verification scope

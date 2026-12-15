@@ -3,9 +3,9 @@
 Tools for scientific camera capture, calibration, region-of-interest selection,
 image analysis, perspective geometry and video workflows.
 
-**Scientific Imaging 1.2.3**
+**Scientific Imaging 1.2.4**
 
-[Changelog](CHANGELOG.md) · [Deployment and verification](docs/testing/RELEASE_1_2_3.md)
+[Changelog](CHANGELOG.md) · [Deployment and verification](docs/testing/RELEASE_1_2_4.md)
 
 ## Applications and platforms
 
@@ -27,8 +27,8 @@ Raspberry Pi OS Trixie ARM64 and Ubuntu use the shell installer. Windows x64 use
 
 ## Documentation
 
-- [Scientific Imaging 1.2.3 User Guide (PDF)](docs/manuals/Scientific_Imaging_1.2.3_User_Guide.pdf)
-- [Scientific Imaging 1.2.3 Color Calibration Guide (PDF)](docs/manuals/Scientific_Imaging_1.2.3_Color_Calibration_Guide.pdf)
+- [Scientific Imaging 1.2.4 User Guide (PDF)](docs/manuals/Scientific_Imaging_1.2.4_User_Guide.pdf)
+- [Scientific Imaging 1.2.4 Color Calibration Guide (PDF)](docs/manuals/Scientific_Imaging_1.2.4_Color_Calibration_Guide.pdf)
 
 Standard installations include both PDFs for offline use. Open them from the
 Scientific Imaging desktop shortcuts or run `spi-docs manual`, `spi-docs color`

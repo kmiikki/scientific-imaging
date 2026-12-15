@@ -131,8 +131,9 @@ commands installed in this prefix. Use `a` to list them, `s` to search by name,
 title or description, `w` to show the working directory, and `c` to change it
 for this menu session. Choose an application to view its description and
 version, then enter arguments or press Enter to launch it. Quote argument
-values containing spaces. Press `0` to exit. The menu displays the managed
-command and returns after the application exits.
+values containing spaces. The action columns adjust to the terminal width.
+Press `0` to exit. The menu displays the managed command and returns after
+the application exits.
 
 ```sh
 spi --list

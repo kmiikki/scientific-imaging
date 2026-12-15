@@ -21,7 +21,7 @@ The supported mode list is specific to the attached device and API. Installer av
 
 ## Linux installation
 
-Start in a reviewed copy of the Scientific Imaging 1.2.3 source. Provision the documented Python environments before installing. Raspberry Pi OS uses the laboratory Python setup for general tools and the camera environment for CSI tools. On Ubuntu, point the installer to the existing root containing `envs/science` with `--science-root PATH`. Use the same prefix and environment when planning and applying.
+Start in a reviewed copy of the Scientific Imaging 1.2.4 source. Provision the documented Python environments before installing. Raspberry Pi OS uses the laboratory Python setup for general tools and the camera environment for CSI tools. On Ubuntu, point the installer to the existing root containing `envs/science` with `--science-root PATH`. Use the same prefix and environment when planning and applying.
 
 ```sh
 ./install.sh
@@ -36,7 +36,7 @@ The menu, listing, diagnostics, and read-only plans work as an ordinary user. A 
 
 ## Windows installation
 
-In PowerShell from the extracted 1.2.3 package, use the existing Scientific Python `science` environment. The default install belongs to your user account.
+In PowerShell from the extracted 1.2.4 package, use the existing Scientific Python `science` environment. The default install belongs to your user account.
 
 ```powershell
 $installer = (Resolve-Path .\scripts\install\windows\spi.ps1).Path
@@ -51,7 +51,7 @@ Use the new extracted package for an update. Reopen the installed script to run 
 
 ## Find and run an application
 
-Run `spi` on Linux. On Windows, run the installed `spi.ps1` or its `menu` action. The menu begins in your working directory and shows the compatible applications actually installed. The menu displays the selected executable and arguments, runs it in the chosen directory, reports a failed exit, and returns to the menu. Use `a` to list, `s` to search names and descriptions, `w` to show the working directory, and `c` to change it for the menu session. Direct application commands remain available.
+Run `spi` on Linux. On Windows, run the installed `spi.ps1` or its `menu` action. The menu begins in your working directory and shows the compatible applications actually installed. The menu displays the selected executable and arguments, runs it in the chosen directory, reports a failed exit, and returns to the menu. Use `a` to list, `s` to search names and descriptions, `w` to show the working directory, and `c` to change it for the menu session. The action columns adjust to the terminal width. Enter `0` to exit. Direct application commands remain available.
 
 ```sh
 spi --list
@@ -124,7 +124,7 @@ cam-imgcheck --camera 0 --sharpness-history --sharpness-seconds 60
 | H / Y / 7 / 8 | Toggle or move the histogram, or adjust its own background opacity. |
 | X / P | Switch FAST and VERIFIED, or pause and resume the live display. |
 
-The graph is off by default. It scrolls on host monotonic elapsed seconds, with a default 60-second window and a sample rate up to 5 Hz. The default active scope uses the ROI when present and the full field otherwise. Set full-field scope with `--sharpness-scope fov`. Set the initial corner with `--sharpness-position` and the background coverage with `--sharpness-opacity` (default 76 percent). Now and Max display rounded integers with thousands separators. Max remains since reset even after the peak scrolls out of view. Changing the measurement area, native geometry, or FAST/VERIFIED mode clears incompatible values. The graph holds during pause and still review. Laplacian variance is a relative focusing signal, affected by exposure, noise, target texture, and image sampling. Keep the histogram on if it helps check clipping.
+The graph is off by default. It scrolls on host monotonic elapsed seconds, with a default 60-second window and a sample rate up to 5 Hz. The default active scope uses the ROI when present and the full field otherwise. Set full-field scope with `--sharpness-scope fov`. Set the initial corner with `--sharpness-position` and the background coverage with `--sharpness-opacity` (default 76 percent). Now and Max display rounded integers with thousands separators. They occupy two lines when the combined text is too wide. Max remains since reset even after the peak scrolls out of view. Changing the measurement area, native geometry, or FAST/VERIFIED mode clears incompatible values. The graph holds during pause and still review. Laplacian variance is a relative focusing signal, affected by exposure, noise, target texture, and image sampling. Keep the histogram on if it helps check clipping.
 
 ![Cam-imgcheck with the sharpness history and histogram. The application window uses synthetic chart pixels with changing blur and a 12-second display window. The numbers are illustrative.](../cam-imgcheck/live-sharpness.png)
 

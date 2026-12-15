@@ -1,4 +1,4 @@
-# Cam-imgcheck v0.3.0
+# Cam-imgcheck v0.3.1
 
 A Raspberry Pi CSI tool for checking exposure settings and still-image brightness.
 See [launching, dependencies and tests](../../../../docs/cam-imgcheck/README.md).

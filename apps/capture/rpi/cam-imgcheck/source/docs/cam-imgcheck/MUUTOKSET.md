@@ -1,5 +1,10 @@
 # Cam-imgcheck version history
 
+## SPi 0.3.1
+
+- Stack Now and Max when they need separate lines in the sharpness graph.
+  Reserve the extra text space while keeping the plot height.
+
 ## SPi 0.3.0
 
 - Add optional live Laplacian variance history with full-field and active-ROI

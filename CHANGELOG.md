@@ -1,5 +1,15 @@
 # Scientific Imaging changelog
 
+## 1.2.4
+
+- The `spi` main menu arranges complete actions in columns sized for the
+  terminal. `0. Exit` stays together in the default desktop terminal.
+- Cam-imgcheck 0.3.1 places Now and Max on separate lines when they need
+  more room. Both values keep their existing decimal format and font size,
+  and the plot retains its height.
+- `spi-docs` installs the refreshed 1.2.4 offline guides.
+  [Deployment and verification](docs/testing/RELEASE_1_2_4.md)
+
 ## 1.2.3
 
 - Start the Linux installer and browse, diagnose, or preview changes with an

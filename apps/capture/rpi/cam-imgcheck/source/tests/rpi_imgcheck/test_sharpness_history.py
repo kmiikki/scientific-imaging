@@ -120,19 +120,29 @@ class SharpnessHistoryTests(unittest.TestCase):
         self.assertEqual(tuple(opaque[45, 50]), (24, 19, 14))
         self.assertTrue(np.any(transparent[:25, :320] != 200))
 
-    def test_decimal_display_fits_small_overlay_and_keeps_precision(self):
+    def test_large_decimal_values_fit_narrow_previews_and_keep_graph_space(self):
         history = SharpnessHistory(60, 'active')
         maximum, latest = 4_161_599.9, 3_925_439.876
         history.observe(shot(maximum), FOV, 0)
         history.observe(shot(latest), FOV, SECOND_NS)
         history.advance(SECOND_NS)
-        display = np.zeros((200, 336, 3), dtype=np.uint8)
-        with patch.object(cv2, 'putText', wraps=cv2.putText) as put_text:
-            draw_history(display, history, active_roi=False, corner='top-left', opacity=76)
-        call = next(args for args, _ in put_text.call_args_list if args[1].startswith('Now'))
-        inset, values, origin, font, scale, _, thickness, _ = call
-        self.assertEqual(values, 'Now 3,925,440  Max 4,161,600')
-        self.assertLess(origin[0] + cv2.getTextSize(values, font, scale, thickness)[0][0], inset.shape[1])
+        expected = ['Now 3,925,440', 'Max 4,161,600']
+        for width, height, rows in ((334, 142, expected), (336, 200, expected),
+                                    (480, 200, ['  '.join(expected)])):
+            with self.subTest(width=width, height=height):
+                display = np.zeros((height, width, 3), dtype=np.uint8)
+                with (patch.object(cv2, 'putText', wraps=cv2.putText) as put_text,
+                      patch.object(cv2, 'line', wraps=cv2.line) as line):
+                    draw_history(display, history, active_roi=False, corner='top-left', opacity=76)
+                values = [args for args, _ in put_text.call_args_list if args[1].startswith(('Now', 'Max'))]
+                self.assertEqual([args[1] for args in values], rows)
+                graph_top, graph_bottom = line.call_args_list[0].args[1:3]
+                self.assertGreaterEqual(graph_bottom[1] - graph_top[1], 16)
+                for inset, text, origin, font, scale, _, thickness, _ in values:
+                    (text_width, _), baseline = cv2.getTextSize(text, font, scale, thickness)
+                    self.assertLess(origin[0] + text_width, inset.shape[1])
+                    self.assertLess(origin[1] + baseline, graph_top[1])
+                    self.assertEqual(scale, .40)
         self.assertEqual(list(history.samples), [(0, maximum), (SECOND_NS, latest)])
         self.assertEqual(history.maximum, maximum)
         self.assertEqual(history.latest, latest)

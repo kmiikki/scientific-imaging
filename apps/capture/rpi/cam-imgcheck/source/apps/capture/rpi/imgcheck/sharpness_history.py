@@ -66,6 +66,19 @@ def draw_history(display, history, *, active_roi, corner, opacity, inset_offset=
     width, height = min(round(w * .49), 320), min(round(h * .45), 116)
     if width < 164 or height < 64:
         return
+
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    value_scale = .40
+    row_height = 13
+    current = '--' if history.latest is None else f'{history.latest:,.0f}'
+    maximum = '--' if history.maximum is None else f'{history.maximum:,.0f}'
+    rows = (f'Now {current}', f'Max {maximum}')
+    combined = '  '.join(rows)
+    if cv2.getTextSize(combined, font, value_scale, 1)[0][0] <= width - 10:
+        rows = (combined,)
+    extra_height = (len(rows) - 1) * row_height
+    height += extra_height
+
     left = w - width if corner.endswith('right') else 0
     top = h - height - inset_offset if corner.startswith('bottom') else inset_offset
     inset = display[top:top + height, left:left + width]
@@ -73,17 +86,12 @@ def draw_history(display, history, *, active_roi, corner, opacity, inset_offset=
         alpha = opacity / 100
         cv2.addWeighted(inset, 1 - alpha, np.full_like(inset, (24, 19, 14)), alpha, 0, dst=inset)
 
-    font = cv2.FONT_HERSHEY_SIMPLEX
     color = (240, 240, 240)
     scope = 'ROI' if history.scope == 'active' and active_roi else 'FOV'
-    current = '--' if history.latest is None else f'{history.latest:,.0f}'
-    maximum = '--' if history.maximum is None else f'{history.maximum:,.0f}'
-    values = f'Now {current}  Max {maximum}'
-    value_width = cv2.getTextSize(values, font, .40, 1)[0][0]
-    value_scale = .40 if value_width <= width - 10 else .34
     cv2.putText(inset, f'Laplacian variance / {scope}', (4, 12), font, .37, color, 1, cv2.LINE_AA)
-    cv2.putText(inset, values, (4, 25), font, value_scale, color, 1, cv2.LINE_AA)
-    x0, x1, y0, y1 = 5, width - 6, 30, height - 18
+    for index, text in enumerate(rows):
+        cv2.putText(inset, text, (4, 25 + index * row_height), font, value_scale, color, 1, cv2.LINE_AA)
+    x0, x1, y0, y1 = 5, width - 6, 30 + extra_height, height - 18
     axis = (146, 146, 146)
     cv2.line(inset, (x0, y0), (x0, y1), axis)
     cv2.line(inset, (x0, y1), (x1, y1), axis)

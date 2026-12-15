@@ -7,11 +7,13 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
+import textwrap
 
-VERSION = "1.2.3"
+VERSION = "1.2.4"
 MANAGER = "scientific-imaging-apps-v1"
 IDENT = r"[a-zA-Z0-9_][a-zA-Z0-9._-]*"
 HERE = Path(__file__).resolve().parent
@@ -238,10 +240,23 @@ def choose(entries, cwd, run):
     execute(entry, arguments, cwd, run)
 
 
+def menu_actions(width):
+    actions = ("a. All installed", "s. Search", "w. Working directory",
+               "c. Change directory", "0. Exit")
+    gap = "   "
+    cell_width = max(map(len, actions))
+    if width < cell_width:
+        return "\n".join(textwrap.fill(action, width) for action in actions)
+    columns = (width + len(gap)) // (cell_width + len(gap))
+    rows = (actions[start:start + columns] for start in range(0, len(actions), columns))
+    return "\n".join(gap.join(action.ljust(cell_width) for action in row).rstrip() for row in rows)
+
+
 def menu(discover, cwd, run):
     while True:
         entries = discover()
-        print(f"\nScientific Imaging | {cwd}")
+        width = shutil.get_terminal_size().columns
+        print("\n" + textwrap.fill(f"Scientific Imaging | {cwd}", width))
         installed = find(entries)
         groups = {
             str(index): (label, [entry for entry in installed if category(entry) == key])
@@ -249,8 +264,8 @@ def menu(discover, cwd, run):
         }
         for index, (label, candidates) in groups.items():
             if candidates:
-                print(f"{index}. {label} ({len(candidates)})")
-        print("a. All installed   s. Search   w. Working directory   c. Change directory   0. Exit")
+                print(textwrap.fill(f"{index}. {label} ({len(candidates)})", width))
+        print("\n" + menu_actions(width))
         try:
             choice = input("Selection: ").strip().lower()
             if choice in ("0", "q", "quit"):
