@@ -124,6 +124,21 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('Unchanged: 1', repeat)
         self.assertNotIn('demo', repeat)
 
+    def test_legacy_version_comes_from_validated_installed_source(self):
+        def build(*args, **kwargs):
+            profile, work = self.build(*args, **kwargs)
+            script = work / 'payload/entry.py'
+            script.write_bytes(b'#!/usr/bin/env python3\nVERSION = "1.1.1"\nraise SystemExit(25)\n')
+            profile['files']['entry.py'] = hashlib.sha256(script.read_bytes()).hexdigest()
+            return profile, work
+
+        with patch.object(m, 'build', build), patch.object(m, 'ROOT', self.source):
+            self.assertEqual(m.python_component(self.a, 'demo', self.entries, 'ubuntu', None), 'INSTALLED')
+        (self.source / 'entry.py').write_bytes(b'#!/usr/bin/env python3\nVERSION = "1.1.2"\n')
+        receipt = m.owned(self.target, 'demo', record=True)
+        with patch.object(m, 'ROOT', self.source):
+            self.assertEqual(m.application_version(receipt, dict(path='entry.py', version='1.1.2')), '1.1.1')
+
     def test_extra_user_file_blocks_update_and_removal(self):
         self.python_step('install')
         data = self.target/'lib/demo-1/observations.csv'

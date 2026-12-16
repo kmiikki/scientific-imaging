@@ -151,17 +151,22 @@ class Tests(unittest.TestCase):
         fake.post_callback=cap.callback;cap.started=True
         packet=self.emit(cap,fake)
         lines=m.overlay(packet,g.View(),CAMS[0],dict(index=0,size=(64,48),fps=30))
-        self.assertIn('requested 20.000 ms reported 20.000 ms',str(lines))
-        self.assertIn('Analogue gain requested 1.5 reported 1.5',str(lines))
-        self.assertIn('DigitalGain 1.0',str(lines))
+        self.assertIn('Exposure readback 20.000 ms', str(lines))
+        self.assertIn('Requested 20.000 ms', str(lines))
+        self.assertIn('Analogue gain 1.50', str(lines))
+        self.assertIn('Requested 1.50', str(lines))
+        self.assertIn('Digital gain 1.000', str(lines))
 
     def test_normal_window_matches_roi_and_rotated_fov_aspect(self):
-        self.assertEqual(m.normal_window_size((320,240),(1280,720)),(827,620))
-        self.assertEqual(m.normal_window_size((1280,720),(1280,720)),(1100,619))
-        self.assertEqual(m.normal_window_size((720,1280),(1280,720)),(349,620))
+        from camera_shared.preview_panel import Desktop
+        desktop = Desktop((1280,720),(1258,620))
+        for size, expected in (((320,240),(827,620)), ((1280,720),(1100,619)), ((720,1280),(349,620))):
+            layout = m.layout_for(size, desktop, m.DISPLAY_LIMIT, ())
+            self.assertEqual(layout.canvas, expected)
 
     def test_highgui_tiny_initial_content_does_not_shrink_roi(self):
-        win=m.PreviewWindow.__new__(m.PreviewWindow)
+        from preview_deps import PreviewWindow
+        win=PreviewWindow.__new__(PreviewWindow)
         win.name='fake';win.screen=(1920,1080);win.normal=(1067,800)
         win.fullscreen=False;win.minimum_image_size=(160,120)
         with patch.object(m.cv2,'getWindowImageRect',return_value=(0,0,98,28)):

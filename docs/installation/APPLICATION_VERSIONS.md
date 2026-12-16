@@ -1,7 +1,7 @@
 # Application versions and provenance
 
 Scientific Imaging and its Linux and Windows application installers are
-version 1.2.5. The current version column follows the application catalog.
+version 1.2.6. The current version column follows the application catalog.
 Managed generic Python payload IDs are derived from file hashes and the
 interpreter. Cam-imgcheck 0.3.2 and native cam-preview 0.2.4 use independently
 versioned bundles.
@@ -32,8 +32,8 @@ evidence.
 | [camera-config.py](../../apps/calibration/camera-characterization/camera-config.py) | src 1e0ddc0faf77 | 1.0.1 | `1e0ddc0faf77` | First numbered SPi release; previous source ID recorded. Add consistent terminal output levels. | No scalar scientific GRAY calculation in the command. |
 | [camera-rpi.py](../../apps/capture/rpi/camera-rpi.py) | 1.1.0 | 1.1.2 | `e0fdcecececa` | Embed same-request metadata and record portable capture provenance. Add consistent terminal output levels. | Weighted conversion for optional view or export. Capture retains its negotiated format. |
 | [camera-usb.py](../../apps/capture/usb/camera-usb.py) | 0.3.6 | 0.3.8 | `4069fb44c714` | Embed available acquisition metadata and record portable capture provenance. Add consistent terminal output levels. | Weighted conversion for optional view, export or motion analysis; capture retains its negotiated format. |
-| [campreview-rpi.py](../../apps/capture/rpi/campreview-rpi.py) | 1.1 | 1.1.1 | `fb763a7feb3c` | Add consistent terminal output levels. | Weighted conversion for optional view, export or motion analysis; capture retains its negotiated format. |
-| [campreview-usb.py](../../apps/calibration/camera-characterization/campreview-usb.py) | 0.11 | 0.11.1 | `d5b861ac30eb` | Add consistent terminal output levels. | Weighted OpenCV 8-bit measurement, specific to this validated algorithm. |
+| [campreview-rpi.py](../../apps/capture/rpi/campreview-rpi.py) | 1.1 | 1.1.2 | `fb763a7feb3c` | Group sensor readbacks, configured and requested values, and keyboard shortcuts in a responsive preview. | Weighted conversion for optional grayscale display. |
+| [campreview-usb.py](../../apps/calibration/camera-characterization/campreview-usb.py) | 0.11 | 0.11.2 | `d5b861ac30eb` | Share the preview layout and distinguish delivered frame rate and driver readbacks from nominal or requested settings. | Weighted OpenCV grayscale display. |
 | [compare_awb.py](../../apps/calibration/awb/compare_awb.py) | src 4f7161b326a9 | 1.0.0 | `4f7161b326a9` | First numbered SPi release; previous source ID recorded. | Separate RGB channel means, color distance or gain/temperature statistics; no default scalar scientific GRAY. |
 | [csv2json.py](../../apps/calibration/camera-characterization/csv2json.py) | 0.1 | 0.1 | `6ee4480b30b8` | Existing version retained. | No scalar scientific GRAY calculation in the command. |
 | [ct-hysteresis-usb.py](../../apps/calibration/awb/ct-hysteresis-usb.py) | 0.2 | 0.2 | `173988d32c5d` | Existing version retained. | Separate RGB channel means, color distance or gain/temperature statistics; no default scalar scientific GRAY. |
@@ -78,8 +78,8 @@ evidence.
 | [roi-select.py](../../apps/roi/editor/roi-select.py) | src 883f0210d395 | 1.0.0 | `883f0210d395` | First numbered SPi release; previous source ID recorded. | Weighted conversion for optional view, export or motion analysis; capture retains its negotiated format. |
 | [roi-sharpness-rpi.py](../../apps/calibration/focus/roi-sharpness-rpi.py) | 1.4 | 1.5.1 | `daf523d7eb3e` | Use ROI JSON or normalized manual coordinates; remove standalone INI reading. Add consistent terminal output levels. | Weighted OpenCV 8-bit measurement, specific to this validated algorithm. |
 | [roiapps.py](../../apps/roi/editor/roiapps.py) | src b7093ad9b3d8 | 1.0.0 | `b7093ad9b3d8` | First numbered SPi release; expose installed ROI commands and honor managed runtimes. | No scalar scientific GRAY calculation in the command. |
-| [spi](../../scripts/install/spi_launcher.py) | — | 1.2.5 | — | Browse and launch installed applications from a chosen working directory. Shares the suite version with the Linux and Windows installers. | Launcher only. |
-| [spi-docs](../../scripts/install/spi_docs.py) | — | 1.2.5 | — | Open the installed User Guide or Color Calibration Guide, or print their local paths. | Documentation launcher only. |
+| [spi](../../scripts/install/spi_launcher.py) | — | 1.2.6 | — | Browse and launch installed applications from a chosen working directory. Shares the suite version with the Linux and Windows installers. | Launcher only. |
+| [spi-docs](../../scripts/install/spi_docs.py) | — | 1.2.6 | — | Open the installed User Guide or Color Calibration Guide, or print their local paths. | Documentation launcher only. |
 | [testlines.py](../../apps/analysis/image/testlines.py) | 1.1.1 | 1.1.1 | `19285da5ed12` | Existing version retained. | Arithmetic profile intensity in 8-bit DN for the calibration/test series. |
 | [tlcam-rpi.py](../../apps/capture/rpi/tlcam-rpi.py) | 1.0.1 | 1.0.3 | `258529e7e456` | Embed same-request metadata, add portable records and adjust preview FPS during measurements. Add consistent terminal output levels. | Weighted conversion for optional view, export or motion analysis; capture retains its negotiated format. |
 | [tlcam-usb.py](../../apps/capture/usb/tlcam-usb.py) | 0.5.5 | 0.5.7 | `5a97bba32f43` | Embed available acquisition metadata and use portable references. Add consistent terminal output levels. | Weighted conversion for optional view, export or motion analysis; capture retains its negotiated format. |

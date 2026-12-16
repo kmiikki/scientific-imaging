@@ -1,5 +1,6 @@
 """Install and maintain Scientific Imaging applications."""
 import argparse
+import ast
 import codecs
 import fcntl
 from contextlib import ExitStack, contextmanager
@@ -849,11 +850,23 @@ def application_version(record, entry=None):
     # the installed entry point without executing older applications.
     if entry and entry.get('version') and entry.get('path') == old.get('entry'):
         try:
-            data = payload.contents(ROOT, payload.relative(entry['path']))
+            relative = payload.relative(entry['path'])
+            checksum = old['files'][old['entry']]
+            data = payload.contents(ROOT, relative)
             body = data.partition(b'\n')[2]
-            if hashlib.sha256(b'#!/usr/bin/env python3\n' + body).hexdigest() == old['files'][old['entry']]:
+            if hashlib.sha256(b'#!/usr/bin/env python3\n' + body).hexdigest() == checksum:
                 return entry['version']
-        except ERRORS:
+            runtime = release_path(Path(record['target']), old)
+            installed = payload.contents(runtime, relative)
+            payload.check_entry(installed, checksum, runtime / relative, old['interpreter'])
+            for statement in ast.parse(installed).body:
+                if (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Constant)
+                        and any(isinstance(target, ast.Name) and target.id in ('VERSION', '__version__')
+                                for target in statement.targets)):
+                    version = statement.value.value
+                    if isinstance(version, str) and re.fullmatch(r'\d+(?:\.\d+)+', version):
+                        return version
+        except (OSError, ValueError, SyntaxError):
             pass
     return None
 

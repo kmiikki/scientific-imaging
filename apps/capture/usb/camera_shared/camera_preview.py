@@ -51,6 +51,8 @@ def fit_image(image, width, height):
     scaled = cv2.resize(image, size, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_NEAREST)
     if scaled.ndim == 2:
         scaled = cv2.cvtColor(scaled, cv2.COLOR_GRAY2BGR)
+    if size == (width, height):
+        return scaled
     canvas = np.zeros((height, width, 3), np.uint8)
     x, y = (width - size[0]) // 2, (height - size[1]) // 2
     canvas[y:y+size[1], x:x+size[0]] = scaled
@@ -207,13 +209,13 @@ def shortcut_panel(width, sections, *, compact=False):
 
 
 class PreviewWindow:
-    def __init__(self, name, fullscreen=False, *, flags=None):
+    def __init__(self, name, fullscreen=False, *, flags=None, screen=None, normal=None):
         self.name = name
         self.flags = (cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO) if flags is None else flags
         self.display_width = None
         self.display_error = None
-        self.screen = screen_size()
-        self.normal = min(1100, self.screen[0]-80), min(800, self.screen[1]-100)
+        self.screen = screen or screen_size()
+        self.normal = normal or (min(1100, self.screen[0]-80), min(800, self.screen[1]-100))
         self.fullscreen = False
         self._open()
         if fullscreen:

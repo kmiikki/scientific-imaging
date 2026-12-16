@@ -13,7 +13,7 @@ import subprocess
 import sys
 import textwrap
 
-VERSION = "1.2.5"
+VERSION = "1.2.6"
 MANAGER = "scientific-imaging-apps-v1"
 IDENT = r"[a-zA-Z0-9_][a-zA-Z0-9._-]*"
 HERE = Path(__file__).resolve().parent

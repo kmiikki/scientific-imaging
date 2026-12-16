@@ -76,12 +76,14 @@ from __future__ import annotations
 # Resolve shared helpers relative to the source/payload, including symlinked commands.
 from pathlib import Path as _ModulePath
 import sys as _module_sys
+if __name__ == "__main__":
+    _module_sys.dont_write_bytecode = True
 _shared_modules = _ModulePath(__file__).resolve().parents[3] / "shared" / "usb-tools" / "camera_tests_10"
 if _shared_modules.is_dir():
     _module_sys.path.insert(0, str(_shared_modules))
 
-from camera_preview import rotate_image, transform_image, fit_image, screen_size
 import argparse
+from collections import deque
 import json
 import math
 import os
@@ -107,15 +109,22 @@ _USB_HELPERS = Path(__file__).resolve().parents[2] / "capture" / "usb"
 if str(_USB_HELPERS) not in sys.path:
     sys.path.insert(0, str(_USB_HELPERS))
 from camera_shared.terminal_output import add_output_arguments, resolve_output_level
+from camera_shared.camera_preview import transform_image, fit_image
+from camera_shared.preview_panel import (
+    CameraPreviewWindow, Desktop, Information, desktop_geometry, image_state, layout_for, number, paint_preview,
+    roi_shortcut,
+)
 
 
-VERSION = "0.11.1"
+VERSION = "0.11.2"
 PROGRAM_NAME = "campreview-usb.py"
 WINDOW_NAME = "USB camera preview"
 ROI_JSON_NAME = "roi.json"
 CONTROL_REFRESH_S = 0.5
 SETTLE_CONFIRM_MIN_S = 1.0
 SETTLE_STABLE_READS = 3
+VIEW_KEYS = (("P", "Freeze"), ("R", "Rotate"), ("Z", "Zoom"), ("G", "Gray"), ("I", "Inverse"),
+             ("T", "Text"), ("F", "Fullscreen"), ("Q / Esc", "Quit"))
 
 ROI_MODES: list[tuple[int, int] | None] = [
     (320, 240),
@@ -202,8 +211,8 @@ class RoiSpec:
 @dataclass
 class LiveControls:
     exposure_ms: float | None = None
-    ct: int | None = None
-    gain: int | None = None
+    ct: float | int | None = None
+    gain: float | int | None = None
     ae_value: int | None = None
     awb_value: int | None = None
 
@@ -934,70 +943,48 @@ def preview_text_color(roi: np.ndarray) -> tuple[int, int, int]:
     return (255, 255, 255) if median_luma < 128.0 else (0, 0, 0)
 
 
-def preview_window_size(frame_width: int, frame_height: int) -> tuple[int, int]:
-    target_width = min(1200, max(640, frame_width))
-    target_height = int(round(target_width * frame_height / frame_width))
-    if target_height > 900:
-        scale = 900 / target_height
-        target_width = int(round(target_width * scale))
-        target_height = 900
-    return target_width, target_height
+def usb_keys(distinct_roi):
+    return (roi_shortcut(distinct_roi), *VIEW_KEYS)
 
 
-def init_preview_window(frame_width: int, frame_height: int) -> tuple[int, int]:
-    flags = cv2.WINDOW_NORMAL
-    if hasattr(cv2, "WINDOW_KEEPRATIO"):
-        flags |= cv2.WINDOW_KEEPRATIO
-    cv2.namedWindow(WINDOW_NAME, flags)
-
-    target_width, target_height = preview_window_size(frame_width, frame_height)
-    cv2.resizeWindow(WINDOW_NAME, target_width, target_height)
-    return target_width, target_height
+def usb_layout(size, desktop, commands, *, fullscreen=False, page=0):
+    return layout_for(size, desktop, (min(1200, max(640, size[0])), 900), commands,
+                      fullscreen=fullscreen, page=page)
 
 
-def _window_position() -> tuple[int, int] | None:
-    """Return the current preview content origin when OpenCV exposes it."""
-    getter = getattr(cv2, "getWindowImageRect", None)
-    if getter is None:
-        return None
-    try:
-        x, y, _width, _height = getter(WINDOW_NAME)
-    except cv2.error:
-        return None
-    return int(x), int(y)
-
-
-def _recreate_normal_window(
-    width: int,
-    height: int,
-    *,
-    position: tuple[int, int] | None = None,
-) -> None:
-    """Force a reliable fullscreen -> normal transition on HighGUI/GTK."""
-    try:
-        cv2.destroyWindow(WINDOW_NAME)
-        cv2.waitKey(1)
-    except cv2.error:
-        pass
-
-    flags = cv2.WINDOW_NORMAL
-    if hasattr(cv2, "WINDOW_KEEPRATIO"):
-        flags |= cv2.WINDOW_KEEPRATIO
-    cv2.namedWindow(WINDOW_NAME, flags)
-    cv2.resizeWindow(WINDOW_NAME, width, height)
-    if position is not None:
-        try:
-            cv2.moveWindow(WINDOW_NAME, position[0], position[1])
-        except cv2.error:
-            pass
-
-
-def format_menu_value(info: ControlInfo | None, value: int | None) -> str:
-    if value is None:
-        return "n/a"
-    if info is not None and info.menu and value in info.menu:
-        return info.menu[value]
-    return str(value)
+def usb_information(name, capture, live, auto_exposure, *, requested=None, measured_fps=None,
+                    bounds=None, roi_description="", roi_view=False, rotate=0, zoom=1, gray=False,
+                    inverse=False, frozen=False):
+    width, height = capture.width, capture.height
+    state = "FROZEN" if frozen else "LIVE"
+    title = f"{state} | {name} | {image_state(gray, inverse)}"
+    configured = number(capture.fps, 1) if capture.fps > 0 else ""
+    requested_fps = number(requested.fps, 1) if requested and requested.fps is not None else ""
+    measured = number(measured_fps, 1)
+    ae_mode = (auto_exposure.menu.get(live.ae_value, "")
+               if auto_exposure and auto_exposure.menu else "")
+    exposure = number(live.exposure_ms, 3, " ms")
+    temperature = number(live.ct, 0, " K")
+    gain = f"{live.gain:g}" if live.gain is not None and math.isfinite(live.gain) else ""
+    wb_mode = {0: "WB manual", 1: "WB auto"}.get(live.awb_value, "")
+    groups = [
+        (f"{width} x {height}", capture.fourcc, "ROI" if roi_view else "FOV", f"Zoom {zoom}x", f"Rotation {rotate} deg"),
+        (f"FPS delivered {measured}" if measured else "",
+         f"Nominal FPS {configured}" if configured else "",
+         f"Requested FPS {requested_fps}" if requested_fps and requested_fps != configured else ""),
+        (f"Exposure readback {exposure}" if exposure else "",
+         f"Requested {number(requested.exposure, 3, ' ms')}" if requested and requested.exposure is not None else "",
+         ae_mode, f"Gain readback {gain} device units" if gain else "",
+         f"Requested gain {requested.gain:g}" if requested and requested.gain is not None else ""),
+        (wb_mode, f"WB readback {temperature}" if temperature else "",
+         f"Requested WB {number(requested.ct, 0, ' K')}" if requested and requested.ct is not None else ""),
+    ]
+    if bounds is not None and bounds != (0, 0, width, height):
+        x, y, w, h = bounds
+        groups.append((f"ROI {w} x {h} at ({x}, {y})", roi_description))
+    if frozen:
+        groups.append(("Control readback is live",))
+    return Information(title, tuple(groups))
 
 
 def refresh_live_controls(
@@ -1051,11 +1038,11 @@ def refresh_windows_live_controls(
 
     ct = values.get("wb_temperature")
     if ct is not None and ct >= 0:
-        result.ct = int(round(ct))
+        result.ct = ct
 
     gain = values.get("gain_raw")
     if gain is not None and gain >= 0:
-        result.gain = int(round(gain))
+        result.gain = gain
 
     auto_wb = values.get("auto_wb")
     if auto_wb is not None and auto_wb >= 0:
@@ -1101,13 +1088,11 @@ def draw_preview(
     roi = extract_roi(frame, bounds) if roi_enabled else frame
 
     if roi_enabled and roi_view:
-        display = roi.copy()
+        display = roi
         color_source = roi
-        view_text = f"ROI {width}x{height}"
     else:
-        display = frame.copy()
+        display = frame
         color_source = roi if roi_enabled else frame
-        view_text = f"FOV {frame.shape[1]}x{frame.shape[0]}"
 
         # In FOV view, show where the enabled ROI lies.  --fov sets
         # roi_enabled=False, so no ROI marker is drawn in that mode.
@@ -1117,6 +1102,7 @@ def draw_preview(
             or width != frame.shape[1]
             or height != frame.shape[0]
         ):
+            display = frame.copy()
             marker_color = preview_text_color(color_source)
             x1 = min(display.shape[1] - 1, x0 + width - 1)
             y1 = min(display.shape[0] - 1, y0 + height - 1)
@@ -1130,12 +1116,11 @@ def draw_preview(
             )
 
     display = transform_image(display, {**(transforms or {}), "rotate": rotate}, geometry)
-    if gray:
-        display = cv2.cvtColor(cv2.cvtColor(display, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+    if gray and display.ndim == 3:
+        display = cv2.cvtColor(display, cv2.COLOR_BGR2GRAY)
     if inverse:
         display = cv2.bitwise_not(display)
-    sw, sh = screen_size_cached
-    display = fit_image(display, *(canvas_size or (min(1280, sw), max(100, sh - 100))))
+    display = fit_image(display, *(canvas_size or (display.shape[1], display.shape[0])))
     if zoom > 1:
         height_px, width_px = display.shape[:2]
         left, top, crop_w, crop_h = _zoom_viewport(width_px, height_px, zoom, zoom_center)
@@ -1145,94 +1130,15 @@ def draw_preview(
             interpolation=cv2.INTER_LINEAR,
         )
     if show_text:
-        color = (255, 255, 255)
-        exposure_text = (
-            f"{live.exposure_ms:.1f} ms"
-            if live.exposure_ms is not None
-            else "n/a"
-        )
-        ct_text = f"{live.ct} K" if live.ct is not None else "n/a"
-        gain_text = str(live.gain) if live.gain is not None else "n/a"
-
-        lines = [
-            f"Exposure {exposure_text} | CT {ct_text} | Gain {gain_text}",
-            (
-                f"AE {format_menu_value(auto_exposure_info, live.ae_value)} | "
-                f"AWB {format_menu_value(auto_wb_info, live.awb_value)}"
-            ),
-            f"View {view_text}",
-        ]
-
-        if roi_enabled:
-            lines.append(
-                f"ROI {roi_description}: x={x0} y={y0} w={width} h={height}"
-            )
-        else:
-            lines.append("ROI disabled")
-
-        lines.append(
-            f"Capture {capture.width}x{capture.height} "
-            f"{capture.fourcc} @ {capture.fps:.3f} nominal fps"
-        )
-        if roi_enabled and (
-            x0 != 0
-            or y0 != 0
-            or width != frame.shape[1]
-            or height != frame.shape[0]
-        ):
-            lines.append("SPACE: ROI/FOV | R: rotate | Z: zoom | P: freeze | G: gray | I: inverse")
-        else:
-            lines.append("R: rotate | Z: zoom | P: freeze | G: gray | I: inverse")
-        lines.append(f"Zoom {zoom}x | {'Frozen' if frozen else 'Live'} | T: text | F: fullscreen | q / Esc: quit")
-
-        text_x = 8
-        text_y = 18
-        line_height = 18
-        # Draw a compact translucent dark panel behind the whole overlay.
-        # This keeps small text readable on bright images without the
-        # "double/outlined" appearance caused by thick text strokes.
-        font = cv2.FONT_HERSHEY_SIMPLEX
-        font_scale = 0.42
-        thickness = 1
-        padding_x = 7
-        padding_y = 5
-
-        max_width = 0
-        for line in lines:
-            (w, _h), _baseline = cv2.getTextSize(
-                line, font, font_scale, thickness
-            )
-            max_width = max(max_width, w)
-
-        panel_left = max(0, text_x - padding_x)
-        panel_top = max(0, text_y - line_height - padding_y)
-        panel_right = min(
-            display.shape[1] - 1,
-            text_x + max_width + padding_x,
-        )
-        panel_bottom = min(
-            display.shape[0] - 1,
-            text_y + (len(lines) - 1) * line_height + padding_y,
-        )
-
-        if panel_right > panel_left and panel_bottom > panel_top:
-            roi = display[panel_top:panel_bottom + 1, panel_left:panel_right + 1]
-            dark = roi.copy()
-            dark[:] = 0
-            cv2.addWeighted(dark, 0.48, roi, 0.52, 0.0, roi)
-
-        for line in lines:
-            cv2.putText(
-                display,
-                line,
-                (text_x, text_y),
-                font,
-                font_scale,
-                color,
-                thickness,
-                cv2.LINE_AA,
-            )
-            text_y += line_height
+        size = display.shape[1::-1]
+        desktop = Desktop(size, size)
+        distinct = roi_enabled and bounds != (0, 0, capture.width, capture.height)
+        layout = layout_for(size, desktop, size, usb_keys(distinct))
+        information = usb_information("USB camera", capture, live, auto_exposure_info,
+                                      bounds=bounds if roi_enabled else None, roi_description=roi_description,
+                                      roi_view=roi_enabled and roi_view,
+                                      rotate=rotate, zoom=zoom, gray=gray, inverse=inverse, frozen=frozen)
+        display = paint_preview(display, layout, information)
 
     return display
 
@@ -1351,7 +1257,7 @@ def print_requested_controls(
         if target_ms is not None and abs(target_ms - args.exposure) > 1e-9:
             print(
                 f"Exposure:      {args.exposure:g} ms requested, "
-                f"{target_ms:g} ms set"
+                f"{target_ms:g} ms sent"
             )
         else:
             print(f"Exposure:      {args.exposure:g} ms requested")
@@ -1407,7 +1313,7 @@ def print_settled_requested_controls(
             if target_ms is not None and abs(target_ms - args.exposure) > 1e-9:
                 print(
                     f"Exposure:      {args.exposure:g} ms requested, "
-                    f"{target_ms:g} ms set, {actual_text} actual"
+                    f"{target_ms:g} ms sent, {actual_text} readback"
                 )
             else:
                 print(
@@ -1755,14 +1661,14 @@ def main() -> int:
                 if actual_ms is not None:
                     print(
                         f"Exposure:      {args.exposure:g} ms requested, "
-                        f"{actual_ms:g} ms set (DirectShow {raw_value})"
+                        f"{actual_ms:g} ms driver readback (DirectShow {raw_value})"
                     )
                 else:
                     print(f"Exposure:      {args.exposure:g} ms requested")
             if args.ct is not None:
                 actual_ct = windows_control_results.get("ct")
                 if actual_ct is not None:
-                    print(f"CT:            {args.ct} K requested, {actual_ct} K set")
+                    print(f"CT:            {args.ct} K requested, {actual_ct} K driver readback")
                 else:
                     print(f"CT:            {args.ct} K requested")
             if args.gain is not None:
@@ -1770,7 +1676,7 @@ def main() -> int:
                 if actual_gain is not None:
                     print(
                         f"Gain:          {args.gain:g} requested, "
-                        f"{actual_gain:g} set"
+                        f"{actual_gain:g} driver readback"
                     )
                 else:
                     print(f"Gain:          {args.gain:g} requested")
@@ -1804,19 +1710,18 @@ def main() -> int:
         print("Quit:          q or Esc")
         print()
 
-        if roi_view:
-            normal_window_width, normal_window_height = init_preview_window(width, height)
-        else:
-            normal_window_width, normal_window_height = init_preview_window(
-                actual_mode.width, actual_mode.height
-            )
-        fullscreen = False
-        normal_window_position: tuple[int, int] | None = None
+        desktop = desktop_geometry()
+        keys = usb_keys(roi_enabled and roi_is_distinct)
+        name = camera.get("name") or "USB camera"
+        size = (width, height) if roi_view else (actual_mode.width, actual_mode.height)
+        if args.rotate in (90, 270):
+            size = size[::-1]
+        layout = usb_layout(size, desktop, keys)
+        window = CameraPreviewWindow(WINDOW_NAME, desktop=desktop, initial=layout)
         # First priority is to put the first usable frame on screen.  Live
         # V4L2 polling starts only after that frame has been shown, so control
         # readback can never add an artificial startup delay to the preview.
         last_refresh = 0.0
-        window_seen_visible = False
         show_text = True
         zoom_levels = (1, 2, 4, 6, 8)
         zoom_index = 0
@@ -1824,6 +1729,11 @@ def main() -> int:
         inverse = False
         gray = False
         frozen_frame = None
+        last_view = None
+        page = 0
+        delivered = deque(maxlen=32)
+        measured_fps = None
+        transforms = settings.get("transforms", {})
         pointer = {"x": 0, "y": 0, "seen": False}
 
         def on_preview_mouse(event, x, y, flags, userdata):
@@ -1838,42 +1748,47 @@ def main() -> int:
         settle_stable_reads = 0
         settle_announced = False
         settled_signature: tuple[float | int | None, ...] | None = None
-        first_frame_shown = False
-
         while True:
-            frame = frozen_frame if frozen_frame is not None else read_frame(cap)
+            if frozen_frame is None:
+                frame = read_frame(cap)
+                delivered.append(time.monotonic())
+                elapsed = delivered[-1] - delivered[0]
+                if elapsed >= .25:
+                    measured_fps = (len(delivered) - 1) / elapsed
+            else:
+                frame = frozen_frame
 
-            display = draw_preview(
-                frame,
-                bounds,
-                roi_enabled=roi_enabled,
-                roi_view=roi_view,
-                roi_description=roi_description,
-                capture=actual_mode,
-                live=live,
-                auto_exposure_info=auto_exposure_info,
-                auto_wb_info=auto_wb_info,
-                show_text=show_text,
-                rotate=args.rotate,
-                transforms=settings.get("transforms", {}),
-                geometry=settings.get("geometry", {}),
-                canvas_size=screen_size_cached if fullscreen else (normal_window_width, normal_window_height),
-                zoom=zoom_levels[zoom_index],
-                zoom_center=zoom_center,
-                inverse=inverse,
-                gray=gray,
-                frozen=frozen_frame is not None,
-            )
-            cv2.imshow(WINDOW_NAME, display)
+            view = (args.rotate, roi_view, show_text, zoom_index, zoom_center,
+                    inverse, gray, frozen_frame is not None, window.fullscreen, page, live if show_text else None)
+            if frozen_frame is None or view != last_view:
+                size = (width, height) if roi_view else (actual_mode.width, actual_mode.height)
+                if args.rotate in (90, 270):
+                    size = size[::-1]
+                layout = usb_layout(size, desktop, keys if show_text else (), fullscreen=window.fullscreen, page=page)
+                display = draw_preview(
+                    frame, bounds, roi_enabled=roi_enabled, roi_view=roi_view, roi_description=roi_description,
+                    capture=actual_mode, live=live, auto_exposure_info=auto_exposure_info,
+                    auto_wb_info=auto_wb_info, show_text=False, rotate=args.rotate, transforms=transforms,
+                    geometry=settings.get("geometry", {}), canvas_size=layout.image, zoom=zoom_levels[zoom_index],
+                    zoom_center=zoom_center, inverse=inverse, gray=gray,
+                )
+                information = usb_information(
+                    name, actual_mode, live, auto_exposure_info, requested=args, measured_fps=measured_fps,
+                    bounds=bounds if roi_enabled else None, roi_description=roi_description, roi_view=roi_view,
+                    rotate=args.rotate,
+                    zoom=zoom_levels[zoom_index], gray=bool(transforms.get("grayscale")) or gray,
+                    inverse=bool(transforms.get("inverse")) != inverse, frozen=frozen_frame is not None,
+                ) if show_text else None
+                window.show(display, information, layout=layout)
+                last_view = view
 
             # Let HighGUI process the first frame before doing any potentially
             # slower v4l2-ctl readback work.  Subsequent control polling is
             # periodic and never gates creation of the preview window.
-            key = cv2.waitKey(1)
-            first_frame_shown = True
+            key = cv2.waitKey(1 if frozen_frame is None else 25)
 
             now = time.monotonic()
-            if controls_live_readback and first_frame_shown and (
+            if controls_live_readback and (
                 last_refresh == 0.0
                 or now - last_refresh >= CONTROL_REFRESH_S
             ):
@@ -1935,13 +1850,16 @@ def main() -> int:
 
             if key >= 0:
                 key &= 0xFF
-                if key in (ord("q"), 27):
+                if key in (ord("q"), ord("Q"), 27):
                     break
                 if key in (ord("r"), ord("R")):
                     args.rotate = (args.rotate + 90) % 360
                     print(f"Rotation: {args.rotate} degrees clockwise")
                 if key in (ord("p"), ord("P")):
                     frozen_frame = None if frozen_frame is not None else frame.copy()
+                    if frozen_frame is None:
+                        delivered.clear()
+                        measured_fps = None
                     print(f"Freeze:        {'off' if frozen_frame is None else 'on'}")
                 if key in (ord("i"), ord("I")):
                     inverse = not inverse
@@ -1951,12 +1869,13 @@ def main() -> int:
                     print(f"Gray:          {'on' if gray else 'off'}")
                 if key in (ord("z"), ord("Z")):
                     if pointer["seen"]:
-                        canvas_h, canvas_w = display.shape[:2]
+                        canvas_w, canvas_h = layout.image
+                        x, y = layout.image_point((pointer["x"], pointer["y"]))
                         left, top, crop_w, crop_h = _zoom_viewport(
                             canvas_w, canvas_h, zoom_levels[zoom_index], zoom_center
                         )
-                        source_x = left + min(max(pointer["x"], 0), canvas_w - 1) * crop_w / canvas_w
-                        source_y = top + min(max(pointer["y"], 0), canvas_h - 1) * crop_h / canvas_h
+                        source_x = left + min(max(x, 0), canvas_w - 1) * crop_w / canvas_w
+                        source_y = top + min(max(y, 0), canvas_h - 1) * crop_h / canvas_h
                         zoom_center = (source_x / max(1, canvas_w - 1), source_y / max(1, canvas_h - 1))
                     zoom_index = (zoom_index + 1) % len(zoom_levels)
                     print(f"Zoom:          {zoom_levels[zoom_index]}x")
@@ -1965,47 +1884,20 @@ def main() -> int:
                     print(f"Preview:       {'ROI' if roi_view else 'FOV'}")
                 if key in (ord("t"), ord("T")):
                     show_text = not show_text
+                    page = 0
                     print(f"Text:          {'on' if show_text else 'off'}")
+                if key == 9 and layout.pages > 1:
+                    page += 1
                 if key in (ord("f"), ord("F")):
-                    if not fullscreen:
-                        normal_window_position = _window_position()
-                        try:
-                            cv2.setWindowProperty(
-                                WINDOW_NAME,
-                                cv2.WND_PROP_FULLSCREEN,
-                                cv2.WINDOW_FULLSCREEN,
-                            )
-                        except cv2.error:
-                            print(
-                                "Fullscreen is not supported by this OpenCV backend."
-                            )
-                        else:
-                            fullscreen = True
-                            print("Fullscreen:    on")
+                    try:
+                        window.toggle_fullscreen()
+                    except cv2.error:
+                        print("Fullscreen is not supported by this OpenCV backend.")
                     else:
-                        try:
-                            _recreate_normal_window(
-                                normal_window_width,
-                                normal_window_height,
-                                position=normal_window_position,
-                            )
-                        except cv2.error:
-                            print(
-                                "Unable to restore the normal preview window.",
-                                file=sys.stderr,
-                            )
-                            break
-                        fullscreen = False
                         cv2.setMouseCallback(WINDOW_NAME, on_preview_mouse)
-                        print("Fullscreen:    off")
+                        print(f"Fullscreen:    {'on' if window.fullscreen else 'off'}")
 
-            try:
-                visible = cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE)
-            except cv2.error:
-                break
-            if visible > 0:
-                window_seen_visible = True
-            elif window_seen_visible:
+            if window.is_closed():
                 break
 
         return 0
@@ -2027,8 +1919,6 @@ def main() -> int:
         except cv2.error:
             pass
 
-
-screen_size_cached = screen_size() if __name__ == "__main__" else (1920, 1080)
 
 if __name__ == "__main__":
     raise SystemExit(main())

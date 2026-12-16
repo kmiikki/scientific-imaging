@@ -1,5 +1,16 @@
 # Scientific Imaging changelog
 
+## 1.2.6
+
+- CamPreview RPi 1.1.2 and USB Preview 0.11.2 share a responsive layout for
+  camera identity, view state, control readbacks and keyboard shortcuts.
+- Windowed previews follow the image aspect ratio, including ROI views and
+  portrait rotation. Fullscreen fits the image inside the display area.
+- Both previews round values for display. CSI distinguishes sensor metadata
+  from configured and requested values. USB identifies nominal frame rates
+  and driver readbacks, including raw gain in device units.
+- `spi-docs` installs the refreshed 1.2.6 offline guides.
+
 ## 1.2.5
 
 - Cam-imgcheck 0.3.2 fits the status and help panels to the camera image in

@@ -21,7 +21,7 @@ The supported mode list is specific to the attached device and API. Installer av
 
 ## Linux installation
 
-Start in a reviewed copy of the Scientific Imaging 1.2.5 source. Provision the documented Python environments before installing. Raspberry Pi OS uses the laboratory Python setup for general tools and the camera environment for CSI tools. On Ubuntu, point the installer to the existing root containing `envs/science` with `--science-root PATH`. Use the same prefix and environment when planning and applying.
+Start in a reviewed copy of the Scientific Imaging 1.2.6 source. Provision the documented Python environments before installing. Raspberry Pi OS uses the laboratory Python setup for general tools and the camera environment for CSI tools. On Ubuntu, point the installer to the existing root containing `envs/science` with `--science-root PATH`. Use the same prefix and environment when planning and applying.
 
 ```sh
 ./install.sh
@@ -38,7 +38,7 @@ The update plan lists changes with their application versions and counts unchang
 
 ## Windows installation
 
-In PowerShell from the extracted 1.2.5 package, use the existing Scientific Python `science` environment. The default install belongs to your user account.
+In PowerShell from the extracted 1.2.6 package, use the existing Scientific Python `science` environment. The default install belongs to your user account.
 
 ```powershell
 $installer = (Resolve-Path .\scripts\install\windows\spi.ps1).Path
@@ -81,7 +81,7 @@ Create a dedicated directory for the experiment and a separate output directory 
 ## Raspberry Pi CSI workflow
 
 1. Attach the supported CSI camera, use a single application at a time, and list the cameras and sensor modes. Pick the actual Picamera2 index or stable camera ID.
-2. Run `campreview-rpi.py` or `cam-imgcheck`. Choose source mode, resolution, crop, rotation, and display conditions. Measure exposure with `autoexp-rpi.py` if needed. Avoid clipping the reference target and movement during the exposure.
+2. Run `campreview-rpi.py` or `cam-imgcheck`. Choose source mode, resolution, crop, rotation, and display conditions. CamPreview RPi shows sensor readbacks alongside requested or configured values. Use E and W for the terminal exposure and white-balance menus. Measure exposure with `autoexp-rpi.py` if needed. Avoid clipping the reference target and movement during the exposure.
 3. Use `awbgains-rpi.py` to measure red and blue gains with a neutral target. Apply both gains to the capture tool when locking white balance. The companion Color Calibration Guide covers calibration and verification.
 4. Save the settings, focus and validate the ROI, and make a short still or timelapse pilot. Compare the output geometry and per-frame metadata with the intended conditions.
 
@@ -97,7 +97,9 @@ These settings illustrate syntax only. `cam-imgcheck --shutter` takes microsecon
 ## USB/UVC workflow
 
 1. List cameras and capture modes for the target device. On Linux, use the stable `/dev/v4l/by-id/` capture node or a unique hardware selector when appropriate. On Windows, use the DirectShow device and exact PnP instance ID when names are ambiguous.
-2. Use `campreview-usb.py` on Linux or the acquisition application's preview. Check framing and exposure. Use `autoexp-usb.py` and `awbcal-usb.py` on supported Linux hardware. On Windows select the supported camera controls or use the temperature-characterization tools in the companion guide.
+2. Use `campreview-usb.py` on Linux or the acquisition application's preview. Check framing and the driver exposure and white-balance readbacks. USB gain is shown in device units. Use `autoexp-usb.py` and `awbcal-usb.py` on supported Linux hardware. On Windows select the supported camera controls or use the temperature-characterization tools in the companion guide.
+
+Both Python preview windows fit the desktop while preserving the displayed image's aspect ratio. Space toggles a distinct ROI, R rotates, Z zooms around the pointer, and P freezes the view. Use T to hide text and F for fullscreen. These display controls leave the camera stream settings intact.
 3. Inspect the active configuration, format, and readback after settling. Test the identical advertised resolution, pixel format, and frame rate on the target host.
 4. Record the configuration and run a short still or video pilot. Confirm the selected device and output geometry before a longer run.
 

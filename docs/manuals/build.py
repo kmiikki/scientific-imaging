@@ -23,7 +23,7 @@ from docx.shared import Inches, Pt, RGBColor
 DIRECTORY = Path(__file__).resolve().parent
 REPO = DIRECTORY.parents[1]
 UPSTREAM = "https://github.com/kmiikki/scientific-imaging/blob/main/"
-RELEASE = "1.2.5"
+RELEASE = "1.2.6"
 MANUALS = {
     "user": ("user-guide.md", "User Guide", "User_Guide",
              "Camera setup, acquisition, verification, and analysis"),

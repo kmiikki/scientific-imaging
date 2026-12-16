@@ -139,11 +139,12 @@ class View:
         frame = packet['frame']
         x,y,w,h = bounds
         if self.roi_view:
-            image = frame[y:y+h,x:x+w].copy()
-        else:
+            image = frame[y:y+h,x:x+w]
+        elif bounds != (0,0,frame.shape[1],frame.shape[0]):
             image = frame.copy()
-            if bounds != (0,0,frame.shape[1],frame.shape[0]):
-                cv2.rectangle(image,(x,y),(x+w-1,y+h-1),(0,255,0),1)
+            cv2.rectangle(image,(x,y),(x+w-1,y+h-1),(0,255,0),1)
+        else:
+            image = frame
         image = transform_image(image, dict(rotate=self.rotate, grayscale=self.grayscale, inverse=self.inverse), geometry)
         canvas = fit_image(image,*canvas_size)
         left,top,cw,ch = zoom_viewport(*canvas_size,ZOOMS[self.zoom_index],self.center)

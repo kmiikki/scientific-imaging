@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CamPreview RPi v1.1.1: live ROI preview, without image/session file output."""
+"""CamPreview RPi: live ROI preview without image or session file output."""
 from __future__ import annotations
 import argparse
 from copy import deepcopy
@@ -13,18 +13,26 @@ import threading
 import time
 import traceback
 
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 HELPERS = HERE / 'rpi_preview' if (HERE / 'rpi_preview' / 'preview_deps.py').is_file() else HERE
 if str(HELPERS) not in sys.path:
     sys.path.insert(0,str(HELPERS))
 os.environ.setdefault('NO_AT_BRIDGE','1')
 import cv2
-from preview_deps import rc, common, PreviewWindow
+from preview_deps import rc, common
 from preview_backend import PreviewCapture, select_mode
 from preview_geometry import ROI_MODES, ZOOMS, View, roi_source, map_roi, centered_bounds, rectangle, main_crop
 from camera_shared.iso import iso_to_analogue_gain
+from camera_shared.preview_panel import (
+    CameraPreviewWindow, Information, desktop_geometry, image_state, layout_for, number, roi_shortcut,
+)
 from camera_shared.terminal_output import add_output_arguments, configure_pi_logging, resolve_output_level
-VERSION = '1.1.1'
+VERSION = '1.1.2'
+DISPLAY_LIMIT = (1100, 800)
+VIEW_KEYS = (('P', 'Freeze'), ('R', 'Rotate'), ('Z', 'Zoom'), ('G', 'Gray'), ('I', 'Inverse'))
+GENERAL_KEYS = (('T', 'Text'), ('F', 'Fullscreen'), ('Q / Esc', 'Quit'))
 
 
 def positive(text):
@@ -243,38 +251,82 @@ def menu_command(key,controls,af_supported,previous_focus,input_fn=input):
     return ('exposure',(exposure,None if gain=='auto' else gain))
 
 
-def normal_window_size(size, screen):
-    width,height=size
-    scale=min(1100/width,800/height,max(1,screen[0]-80)/width,max(1,screen[1]-100)/height)
-    return max(1,round(width*scale)),max(1,round(height*scale))
+def preview_keys(distinct_roi, autofocus):
+    focus = (('A', 'Focus'),) if autofocus else ()
+    return (roi_shortcut(distinct_roi), *VIEW_KEYS, ('E', 'Exposure / gain'), ('+ / -', 'Exposure step'),
+            ('0', 'Auto exposure'), ('W', 'White balance'), *focus, *GENERAL_KEYS)
 
 
-def overlay(packet,view,camera,plan,roi_error=None):
-    record=packet['record'];md=packet['metadata'];status=record['status']
-    af=record['af'];exposure=record['exposure'];wb=record['white_balance']
-    measured=record.get('measured_fps')
-    fps='pending' if measured is None else f'{measured:.1f}'
-    requested_ms='auto' if exposure['requested_us'] is None else f'{exposure["requested_us"]/1000:.3f} ms'
-    reported_ms='n/a' if md.get('ExposureTime') is None else f'{md["ExposureTime"]/1000:.3f} ms'
-    lines=[f'{camera["model"]} #{camera["num"]} | sensor mode {plan["index"]} | {plan["size"][0]}x{plan["size"][1]}',
-           f'FPS requested/configured {plan["fps"]:g} | measured delivery {fps} | FrameDuration {md.get("FrameDuration")} us',
-           f'EXP {exposure["mode"].upper()} requested {requested_ms} reported {reported_ms} {status.get("ExposureTime")}',
-           f'Analogue gain requested {exposure["requested_analogue_gain"]} reported {md.get("AnalogueGain")} {status.get("AnalogueGain")} | DigitalGain {md.get("DigitalGain")}',
-           f'WB {wb["mode"].upper()} {status.get("ColourGains")} gains={md.get("ColourGains")} AWB state={md.get("AwbState","n/a")}']
+def field(label, value):
+    return f'{label} {value}' if value else ''
+
+
+def control_state(value):
+    return value if value in ('SETTLING', 'VERIFIED', 'ERROR') else ''
+
+
+def wb_values(values):
+    if not isinstance(values, (tuple, list)) or len(values) != 2:
+        return ''
+    red, blue = (number(value, 3) for value in values)
+    return f'R {red} / B {blue}' if red and blue else ''
+
+
+def overlay(packet, view, camera, plan, roi_error=None, *, live=None):
+    record, md = packet['record'], packet['metadata']
+    status, af = record['status'], record['af']
+    exposure, wb = record['exposure'], record['white_balance']
+    title = f'{"FROZEN" if view.frozen else "LIVE"} | {camera["model"].upper()} #{camera["num"]} | {image_state(view.grayscale, view.inverse)}'
+    width, height = plan['size']
+    configured = number(plan.get('fps'), 1)
+    requested = number(plan.get('requested_fps'), 1)
+    groups = [
+        (f'{width} x {height}', f'Sensor mode {plan["index"]}',
+         'ROI' if view.roi_view and not roi_error else 'FOV', f'Zoom {ZOOMS[view.zoom_index]}x', f'Rotation {view.rotate} deg'),
+        (field('FPS measured', number(record.get('measured_fps'), 1)), field('Configured FPS', configured),
+         field('Requested FPS', requested if requested != configured else ''),
+         field('Frame', number(md.get('FrameDuration'), 3, ' ms', factor=.001))),
+        (field('Exposure readback', number(md.get('ExposureTime'), 3, ' ms', factor=.001)),
+         field('Requested', number(exposure.get('requested_us'), 3, ' ms', factor=.001)),
+         'Auto exposure' if exposure['mode'] == 'auto' else control_state(status.get('ExposureTime'))),
+        (field('Analogue gain', number(md.get('AnalogueGain'), 2)),
+         field('Requested', number(exposure.get('requested_analogue_gain'), 2)),
+         'Auto gain' if exposure['mode'] != 'auto' and status.get('AnalogueGain') == 'AUTO'
+         else control_state(status.get('AnalogueGain')),
+         field('Digital gain', number(md.get('DigitalGain'), 3))),
+        (f'WB {wb["mode"]}', wb_values(md.get('ColourGains')),
+         field('Requested', wb_values(wb.get('requested_colour_gains'))), control_state(status.get('ColourGains')),
+         field('AWB state', str(md['AwbState']) if md.get('AwbState') is not None else '')),
+        (field('Sensor temperature', number(md.get('SensorTemperature'), 1, ' C')),),
+    ]
     if af['supported']:
-        lines.append(f'AF {af["mode"]}/{af["method"]} {status.get("LensPosition")} ~{rc._distance_label(af.get("actual_nominal_distance"))} ({md.get("LensPosition")} D) AfState={md.get("AfState")}')
+        distance = af.get('actual_nominal_distance')
+        groups.append((field('AF', af.get('method')), field('Lens', number(md.get('LensPosition'), 2, ' D')),
+                       field('Nominal distance', rc._distance_label(distance) if distance is not None else ''),
+                       field('Requested lens', number(af.get('requested_lens_position'), 2, ' D')),
+                       control_state(status.get('LensPosition')),
+                       field('AF state', str(md['AfState']) if md.get('AfState') is not None else '')))
+    notices = []
     if record.get('focus_error'):
-        lines.append('ERROR '+record['focus_error']+'; A: retry/restore')
+        notices.append('Focus error: ' + record['focus_error'])
     if roi_error:
-        lines.append('ROI ERROR: '+roi_error+'; showing FOV')
-    lines += [f'SensorTemperature {md.get("SensorTemperature","n/a")} C (internal sensor)',
-              f'{"ROI" if view.roi_view else "FOV"} | zoom {ZOOMS[view.zoom_index]}x | R {view.rotate} | {"FROZEN image/readback; stream remains live" if view.frozen else "LIVE"}',
-              'Space ROI/FOV | P freeze | R rotate | Z zoom | G gray | I inverse | T text | F fullscreen',
-              'E exposure | W WB'+(' | A focus' if af['supported'] else '')+' | Q/Esc quit']
-    return lines
+        notices.append('ROI error: ' + roi_error)
+    if live is not None:
+        current = live['metadata']
+        live_record = live['record']
+        labels = (('ExposureTime', 'Exposure'), ('AnalogueGain', 'Gain'), ('ColourGains', 'WB'), ('LensPosition', 'Focus'))
+        verification = tuple(f'{label} {state.lower()}' for key, label in labels
+                             if (state := control_state(live_record['status'].get(key))))
+        distance = live_record['af'].get('actual_nominal_distance')
+        groups.append(('LIVE controls', field('Exposure', number(current.get('ExposureTime'), 3, ' ms', factor=.001)),
+                       field('Gain', number(current.get('AnalogueGain'), 2)), wb_values(current.get('ColourGains')),
+                       field('Lens', number(current.get('LensPosition'), 2, ' D')),
+                       field('Nominal distance', rc._distance_label(distance) if distance is not None else ''),
+                       *verification))
+    return Information(title, tuple(groups), tuple(notices))
 
 
-def run(args,*,factory=None,cameras=None,window_factory=PreviewWindow):
+def run(args,*,factory=None,cameras=None,window_factory=CameraPreviewWindow):
     configure_pi_logging(args.debug)
     run_started=time.monotonic()
     cameras=rc.camera_rpi.discover_cameras(index=args.camera, device=args.device) if cameras is None else cameras
@@ -303,6 +355,7 @@ def run(args,*,factory=None,cameras=None,window_factory=PreviewWindow):
         cap.configure(plan['mode'],plan['size'],settings,
             af_mode='auto' if args.af_lock else args.af_mode,lens_position=args.lens_position,focus_distance=args.focus_distance)
         plan['fps']=cap.target_fps
+        plan['requested_fps'] = args.fps
         print(f'CamPreview RPi {VERSION}: {camera["model"]}, index={camera["num"]}, Id={camera.get("id")}')
         print(f"Preview: {plan['size'][0]}x{plan['size'][1]} @ {plan['fps']:g} fps target")
         print('Controls: Space ROI/FOV, P pause, Z zoom, T text, F fullscreen, Q/Esc close.')
@@ -317,9 +370,13 @@ def run(args,*,factory=None,cameras=None,window_factory=PreviewWindow):
         view=View(args.rotate,transform.get('grayscale',False),transform.get('inverse',False))
         view.text=True
         view.roi_view=data is not None or centered is not None
-        window=window_factory('CamPreview RPi',fullscreen=False)
-        if isinstance(window, PreviewWindow):
-            window.minimum_image_size=(160,120)
+        desktop = desktop_geometry()
+        initial = centered or plan['size']
+        if view.rotate in (90, 270):
+            initial = initial[::-1]
+        layout = layout_for(initial, desktop, DISPLAY_LIMIT, preview_keys(view.roi_view, cap.af_supported))
+        window = window_factory('CamPreview RPi', desktop=desktop, initial=layout)
+        page = 0
         pointer=[None]
         def mouse(event,x,y,flags,userdata):
             if event==cv2.EVENT_MOUSEMOVE:
@@ -330,12 +387,11 @@ def run(args,*,factory=None,cameras=None,window_factory=PreviewWindow):
         if args.af_lock:
             cap.submit('focus','lock',None)
         last=None
-        last_sequence=None
         last_error=None
         previous_status=None
         last_display=0.
         last_render_key=None
-        window_aspect=None
+        bounds = None
         draw_count=0
         measured_display=None
         display_start=None
@@ -361,7 +417,7 @@ def run(args,*,factory=None,cameras=None,window_factory=PreviewWindow):
                         name,values=command
                         try:
                             cap.submit(name,*values).result(timeout=2.)
-                            print('Setting applied; follow SETTLING/VERIFIED in preview. Return focus to preview window.')
+                            print('Setting requested; follow SETTLING/VERIFIED in preview. Return focus to preview window.')
                             break
                         except Exception as exc:
                             print('Setting failed:',exc,'Retry or cancel.')
@@ -419,26 +475,18 @@ def run(args,*,factory=None,cameras=None,window_factory=PreviewWindow):
                 shown_size=(bounds[2],bounds[3]) if view.roi_view else plan['size']
                 if view.rotate in (90,270):
                     shown_size=shown_size[::-1]
-                if hasattr(window,'normal') and hasattr(window,'screen') and shown_size!=window_aspect:
-                    window.normal=normal_window_size(shown_size,window.screen)
-                    if not window.fullscreen:
-                        if window_aspect is not None and shown_size[0]*window_aspect[1] != window_aspect[0]*shown_size[1]:
-                            cv2.destroyWindow(window.name)
-                            window._open()
-                            cv2.setMouseCallback(window.name,mouse)
-                        else:
-                            cv2.resizeWindow(window.name,*window.normal)
-                    window_aspect=shown_size
-                canvas_size=window.size()
-                render_key=(display['sequence'],view.rotate,view.grayscale,view.inverse,view.roi_view,view.zoom_index,view.text,bool(view.frozen),canvas_size,roi_error)
-                if render_key!=last_render_key or time.monotonic()-last_display>.5:
-                    image=view.render(display,bounds,canvas_size,settings.get('geometry'))
-                    lines=overlay(display,view,camera,plan,roi_error) if view.text else (['ROI ERROR: '+roi_error] if roi_error else [])
-                    if view.frozen and packet:
-                        live=packet['metadata']
-                        lines=list(lines)+['LIVE controls: '+str(packet['record']['status']),
-                            f'LIVE EXP {live.get("ExposureTime")} us | gain {live.get("AnalogueGain")} | WB {live.get("ColourGains")} | focus ~{rc._distance_label(packet["record"]["af"].get("actual_nominal_distance"))} ({live.get("LensPosition")} D)']
-                    window.show(image,lines)
+                fullscreen = getattr(window, 'fullscreen', False)
+                render_key = (display['sequence'], view.rotate, view.grayscale, view.inverse, view.roi_view,
+                              view.zoom_index, view.text, bool(view.frozen), fullscreen, roi_error, page)
+                if render_key != last_render_key or (view.frozen and view.text and time.monotonic() - last_display > .5):
+                    distinct = bounds != (0, 0, *plan['size'])
+                    keys = preview_keys(distinct, cap.af_supported) if view.text else ()
+                    layout = layout_for(shown_size, desktop, DISPLAY_LIMIT, keys, fullscreen=fullscreen, page=page)
+                    image = view.render(display, bounds, layout.image, settings.get('geometry'))
+                    info = overlay(display, view, camera, plan, roi_error, live=last if view.frozen else None) if view.text else None
+                    if roi_error and info is None:
+                        info = Information('ROI error', (), (roi_error,))
+                    window.show(image, info, layout=layout)
                     draw_count+=1
                     measured_display=(draw_count-1)/max(.001,time.monotonic()-display_start) if draw_count>1 else None
                     last_render_key=render_key
@@ -471,9 +519,12 @@ def run(args,*,factory=None,cameras=None,window_factory=PreviewWindow):
             elif key in (ord('p'),ord('P')) and last is not None:
                 view.toggle_freeze(last)
             elif key in (ord('z'),ord('Z')):
-                view.zoom(pointer[0],window.size())
+                view.zoom(layout.image_point(pointer[0]), layout.image)
             elif key in (ord('t'),ord('T')):
                 view.text=not view.text
+                page = 0
+            elif key == 9 and layout.pages > 1:
+                page += 1
             elif key in (ord('f'),ord('F')):
                 window.toggle_fullscreen()
                 cv2.setMouseCallback(window.name,mouse)

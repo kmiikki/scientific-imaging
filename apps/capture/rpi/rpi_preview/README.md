@@ -1,8 +1,17 @@
-# CamPreview RPi v1.1.1
+# CamPreview RPi v1.1.2
 
 This Python Picamera2 preview displays live frames and metadata from the same request. It opens the camera once per session and saves no images or sessions. It is separate from the C++ preview. The GUI, camera callback, and control worker run independently; the latest-frame slot drops display backlog.
 
-Activate the Raspberry Pi hardware environment with `conda activate /opt/rpi` before running camera programs. `/opt/lab314` remains the default clean analysis environment; it does not gain system APT module paths. `campreview-rpi.py` is the executable program itself at the flat installation root `/opt/scientific-imaging`; shared packages are in `camera_shared/` and `capture_common/`. Preview, ROI, camera configuration, camera discovery and input helpers sit directly in `rpi_preview/`. Compiled C++ programs belong in `bin/` and are installed separately. The same program also runs from its source location in the repository. Check indices with `--list-cameras`; the examples use the currently identified 0=IMX477 and 1=IMX708 NoIR. Run from a directory without an unrelated auto-discovered `roi.json` when requesting a centered ROI. Configuration and ROI discovery follow the working directory, while imports follow the program location.
+The managed `campreview-rpi.py` runs with `/opt/rpi/bin/python3`. Use that interpreter when launching the script from source. Check the connected cameras and their Picamera2 indices with `--list-cameras` and substitute the index for your camera in the examples. Run from a directory without an unrelated auto-discovered `roi.json` when requesting a centered ROI. Configuration and ROI discovery follow the working directory, while imports follow the program location.
+
+The window fits the available desktop and follows the preview's aspect ratio
+when the view or rotation changes. Use T to toggle text, F for fullscreen, and
+Tab when the shortcut panel has multiple pages. Space switches between an
+available ROI and the full field. The shortcut remains visible when an ROI
+has yet to be set. Zoom, rotation, and desktop scaling affect
+the displayed image. Sensor modes and control readbacks refer to the acquired
+stream. The frozen view holds the image and its metadata. Its separate
+**LIVE controls** line shows current control readback.
 
 ```bash
 # In an SSH shell; source conda.sh only if conda is not already initialized.
