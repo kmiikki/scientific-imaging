@@ -72,9 +72,15 @@ explicit selection does not prompt.
 A write operation checks the target before dependency probes and plan
 generation. Use sudo for a root-owned prefix or select a writable test prefix.
 Ordinary users can run `--plan`, list the catalog and diagnose a readable
-installation. Operations show stage progress on stderr, followed by status
-counts and elapsed wall-clock time in `HH:MM:SS.mmm`. Use `--verbose` for
-per-command progress and details. Native builds also print live Meson and
+installation. Plans show the installed and source suite versions, the
+selected changes with application versions, and the unchanged and error
+counts. A changed payload with the same application version is a payload
+update. The USB Full recorder's plan defers the native payload comparison
+to apply time. Legacy receipts without a recoverable version show
+`Unknown`. Operations show progress on stderr and summarize the result
+with elapsed wall-clock time in `HH:MM:SS.mmm`. Use `--verbose` for
+unchanged commands, interpreter and installation paths, and payload
+identifiers. Use `--debug` for full component errors. Native builds also print live Meson and
 Ninja output and elapsed-time notices during quiet stages.
 
 Each plan or apply uses a private RAM source snapshot and shares Python

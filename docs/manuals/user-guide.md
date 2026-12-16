@@ -21,7 +21,7 @@ The supported mode list is specific to the attached device and API. Installer av
 
 ## Linux installation
 
-Start in a reviewed copy of the Scientific Imaging 1.2.4 source. Provision the documented Python environments before installing. Raspberry Pi OS uses the laboratory Python setup for general tools and the camera environment for CSI tools. On Ubuntu, point the installer to the existing root containing `envs/science` with `--science-root PATH`. Use the same prefix and environment when planning and applying.
+Start in a reviewed copy of the Scientific Imaging 1.2.5 source. Provision the documented Python environments before installing. Raspberry Pi OS uses the laboratory Python setup for general tools and the camera environment for CSI tools. On Ubuntu, point the installer to the existing root containing `envs/science` with `--science-root PATH`. Use the same prefix and environment when planning and applying.
 
 ```sh
 ./install.sh
@@ -34,9 +34,11 @@ sudo ./update.sh --all
 
 The menu, listing, diagnostics, and read-only plans work as an ordinary user. A protected installation checks write access as soon as you choose a modifying action. For an update, use the new source release and review the plan before applying. Select `--app NAME` for targeted operations and `--with-cam-preview` to include the optional Pi native preview with an all-app install. Keep data separate from the managed application prefix. The [Linux lifecycle guide](repo:docs/installation/SCIENTIFIC_IMAGING_APPS.md) describes dependencies, repair, and removal.
 
+The update plan lists changes with their application versions and counts unchanged applications. A payload update can retain the same application version when its installed files change. Use `--verbose` to show the full list and payload identifiers.
+
 ## Windows installation
 
-In PowerShell from the extracted 1.2.4 package, use the existing Scientific Python `science` environment. The default install belongs to your user account.
+In PowerShell from the extracted 1.2.5 package, use the existing Scientific Python `science` environment. The default install belongs to your user account.
 
 ```powershell
 $installer = (Resolve-Path .\scripts\install\windows\spi.ps1).Path
@@ -110,7 +112,7 @@ Gain units and exposure support depend on the USB camera and backend. UVC still 
 
 # 4. Focus, compose, and select an ROI
 
-Use fixed lighting, exposure, and gain and choose a textured stationary target. Run `cam-imgcheck` with a Raspberry Pi CSI camera and select LIVE FAST for a responsive lores preview or LIVE VERIFIED for main-stream inspection. Keep the stream and target fixed when comparing sharpness. Enter or Space requests a verified still for review, S saves in the applicable mode, L returns to live, and P holds or resumes the live display. F runs a single autofocus cycle on supported cameras. A paused lores save has lores dimensions. Capture a settled main still for full-resolution inspection.
+Use fixed lighting, exposure, and gain and choose a textured stationary target. Run `cam-imgcheck` with a Raspberry Pi CSI camera and select LIVE FAST for a responsive lores preview or LIVE VERIFIED for main-stream inspection. Keep the stream and target fixed when comparing sharpness. Enter or Space requests a verified still for review, S saves in the applicable mode, L returns to live, and P holds or resumes the live display. F runs a single autofocus cycle on supported cameras. Press ? for the grouped keyboard help. To select a manual ROI, drag from inside the image in LIVE or PAUSED and release to apply the outline. The display preserves the configured aspect ratio, including after rotation. A paused lores save has lores dimensions. Capture a settled main still for full-resolution inspection.
 
 ```sh
 cam-imgcheck --camera 0 --sharpness-history --sharpness-seconds 60

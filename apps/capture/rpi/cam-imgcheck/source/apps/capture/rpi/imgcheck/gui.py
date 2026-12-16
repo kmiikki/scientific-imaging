@@ -3,6 +3,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import combinations
 import math
 import json
 from time import perf_counter_ns
@@ -10,10 +11,11 @@ from time import perf_counter_ns
 import cv2
 import numpy as np
 from camera_shared.camera_preview import (
-    SHORTCUT_MARGIN, SHORTCUT_ROW_HEIGHT, crop_image, draw_shortcut_row,
-    rotate_image, screen_size, shortcut_rows,
+    SHORTCUT_MARGIN, SHORTCUT_ROW_HEIGHT, ShortcutRun, _shortcut_lines, _shortcut_mask, crop_image,
+    draw_shortcut_row, rotate_image, shortcut_rows,
 )
 from . import ISP_NAMES, VERSION
+from .gui_platform import desktop_viewport, qt_platform
 from .regions import stream_rect
 from .review import analyze_patch, set_isp
 from .sharpness_history import SharpnessHistory, draw_history
@@ -21,21 +23,33 @@ from .sharpness_history import SharpnessHistory, draw_history
 TITLE = f'cam-imgcheck {VERSION}'
 KEY_GUIDE = (
     ('Capture and review', (
-        ('P', 'Pause / resume'), ('S', 'Save'), ('Space / Enter', 'Capture or approve'),
-        ('L', 'Live / cancel reference'), ('X', 'FAST / VERIFIED'), ('Q / Esc', 'Quit'),
+        ('P', 'Pause / resume'), ('S', 'Save'), ('Space / Enter', 'Capture / approve'),
+        ('L', 'Live / cancel'),
     )),
-    ('View and analysis', (
-        ('R', 'Rotate CW'), ('U', 'ROI source'), ('V', 'ROI view'), ('O', 'Reset'), ('B', 'Full field'),
-        ('Mouse drag', 'Manual ROI'), ('T', 'Analysis'), ('H', 'Histogram'), ('J', 'Channels'),
-        ('D', 'Histogram background'), ('Y', 'Histogram corner'), ('7 / 8', 'Histogram opacity'),
-        ('Z', 'Sharpness history'), ('N', 'Sharpness area'), ('6', 'Sharpness corner'),
-        ('4 / 5', 'Sharpness opacity'), ('Backspace', 'Reset sharpness history'),
+    ('View and ROI', (
+        ('R', 'Rotate clockwise'), ('U', 'ROI source'), ('V', 'ROI view'), ('O', 'Reset ROI'),
+        ('B', 'Full field'), ('Mouse drag', 'Draw ROI'),
     )),
-    ('Camera controls', (
+    ('Histogram', (
+        ('H', 'Show / hide'), ('J', 'Channels'), ('D', 'Background'), ('Y', 'Corner'), ('7 / 8', 'Opacity'),
+    )),
+    ('Sharpness history', (
+        ('Z', 'Show / hide'), ('N', 'Measure ROI / full field'), ('6', 'Corner'),
+        ('4 / 5', 'Opacity'), ('Backspace', 'Clear history'),
+    )),
+    ('Exposure and gain', (
         ('+ / -', 'Exposure'), ('E', 'Exact shutter'), ('1 / 2', 'Gain'), ('G', 'Exact gain'),
-        ('0', 'Auto exposure'), ('K', 'Lock exposure, gain and WB'), ('W', 'White balance'),
-        ('F / C / M', 'AF single / continuous / lock'), ('[ / ]', 'Lens'),
+        ('0', 'Auto exposure'),
+    )),
+    ('Color and white balance', (
+        ('W', 'White balance'), ('K', 'Lock EXP / AG / WB'),
+    )),
+    ('Focus and ISP', (
+        ('F / C / M', 'AF single / continuous / lock'), ('[ / ]', 'Lens position'),
         ('I', 'Select ISP control'), (', / .', 'Adjust ISP'),
+    )),
+    ('General controls', (
+        ('X', 'FAST / VERIFIED'), ('T', 'Measurements'), ('?', 'Help'), ('Tab', 'Next page'), ('Q / Esc', 'Quit'),
     )),
 )
 
@@ -81,6 +95,9 @@ class ViewMap:
         x0,x1=interval(a[0],b[0],w,a[2])
         y0,y1=interval(a[1],b[1],h,a[3])
         return left+x0,top+y0,x1-x0,y1-y0
+
+    def clamp(self, x, y):
+        return min(max(0, x), self.width - 1), min(max(0, y), self.height - 1)
 
 
 HIST_MODES = ('RGB','GRAY','RGB+GRAY')
@@ -174,12 +191,10 @@ def render(shot, region, roi_view, hist, metrics, status, args, *, mode='REVIEW'
             lines.append('Outside limits  '+', '.join(comparison['failed']))
         details = [('Measurements', 'section'), *((line, 'text') for line in lines)]
 
-    oriented_w,oriented_h = (h,w) if portrait_turn else (w,h)
-    panel_w = min(viewport[0], max(min(viewport[0], 780), args.display_width))
-    panels = footer_panels(base, keys, details, panel_w, viewport[1], page, args.show_keys)
-    max_height = max(1, min(args.display_height, viewport[1] - footer_height(panels)))
-    scale = min(args.display_width/oriented_w, panel_w/oriented_w, max_height/oriented_h)
-    width,height = max(1,round(oriented_w*scale)), max(1,round(oriented_h*scale))
+    layout = window_layout((h, w) if portrait_turn else (w, h),
+                           (args.display_width, args.display_height), viewport,
+                           'help' if args.show_keys else 'measurements' if args.analysis == 'show' else '')
+    width, height = layout.image
     mapping = ViewMap(xywh,width,height,args.rotate)
     scaled_w,scaled_h = (height,width) if portrait_turn else (width,height)
     patch = crop_image(shot.image, stream_rect(xywh, region.size, shot.image.shape))
@@ -203,33 +218,45 @@ def render(shot, region, roi_view, hist, metrics, status, args, *, mode='REVIEW'
         draw_history(display, sharpness, active_roi=region.source != 'fov',
                      corner=args.sharpness_position, opacity=args.sharpness_opacity,
                      inset_offset=inset_offset or 0)
-    return with_footer(display, panels, panel_w), mapping
+    return with_panels(display, layout, base, keys, details, page), mapping
+
+
+def draw_drag(canvas, drag):
+    mapping, first, last = drag
+    image = canvas[:mapping.height, :mapping.width]
+    cv2.rectangle(image, first, last, (16, 16, 16), 3)
+    cv2.rectangle(image, first, last, (40, 220, 255), 1)
 
 
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 PANEL_BG = (27, 24, 21)
 SECTION_BG = (43, 36, 31)
 MARGIN = SHORTCUT_MARGIN
-FONTS = {'title': (.66, 26, (221, 238, 139)), 'section': (.59, 27, (214, 224, 135)),
-         'text': (.48, 20, (234, 237, 239)), 'notice': (.49, 21, (111, 201, 255))}
+FONTS = {'title': (.66, 26, (221, 238, 139)), 'section': (.59, 24, (214, 224, 135)),
+         'text': (.48, 20, (234, 237, 239)), 'notice': (.49, 20, (111, 201, 255))}
 COMMAND_STYLES = ('keys', 'command')
+HELP_ROW_HEIGHT = 24
+COMPACT_KEYS = {
+    'LIVE': (('P', 'Pause'), ('S', 'Capture & save'), ('X', 'VERIFIED')),
+    'PAUSED': (('P', 'Resume'), ('S', 'Save frozen view')),
+    'REFERENCE': (('Enter', 'Capture'), ('S', 'Capture & save'), ('L', 'Cancel')),
+    'REVIEW': (('S', 'Save reviewed still'), ('L', 'Live')),
+}
 
 
 def status_rows(mode, camera, preview_mode, fps, controls, status, help_visible=False):
     if mode == 'LIVE':
         label = f'LIVE {preview_mode.upper()}'
         description = 'Lores for aiming and tuning' if preview_mode == 'fast' else 'Main pixels with settled control readback'
-        cadence = f'   {fps:.1f} fps' if fps is not None else ''
+        cadence = f'  {fps:.1f} fps' if fps is not None else ''
         switch = 'VERIFIED' if preview_mode == 'fast' else 'FAST'
-        keys = (('P', 'Pause'), ('S', 'Capture & save'), ('X', switch))
+        keys = (*COMPACT_KEYS['LIVE'][:-1], ('X', switch))
     else:
         label = 'STILL REVIEW' if mode == 'REVIEW' else mode
         description = 'Review the displayed image'
         cadence = ''
-        keys = {'PAUSED': (('P', 'Resume'), ('S', 'Save frozen view')),
-                'REFERENCE': (('Enter', 'Capture'), ('S', 'Capture & save'), ('L', 'Cancel')),
-                'REVIEW': (('S', 'Save reviewed still'), ('L', 'Live'))}[mode]
-    return ([(f'{label}   |   {camera["model"]} #{camera["num"]}{cadence}', 'title'),
+        keys = COMPACT_KEYS[mode]
+    return ([(f'{label} | {camera["model"]} #{camera["num"]}{cadence}', 'title'),
             (controls, 'text'),
             (status or description, 'notice' if status else 'text')],
             (('?', 'Hide help' if help_visible else 'Help'), *keys))
@@ -274,17 +301,45 @@ def command_rows(commands, width, style='keys'):
     return tuple((style, runs) for runs in shortcut_rows(commands, width))
 
 
-@lru_cache(maxsize=12)
-def help_rows(width):
+def guide_width(text, key=False):
+    alpha, left, _ = _shortcut_mask(text, key)
+    return left + alpha.shape[1]
+
+
+def guide_rows(groups, width):
     rows = []
-    for title, commands in KEY_GUIDE:
+    key_width = max(guide_width(key, True) for _, commands in groups for key, _ in commands)
+    action_x = MARGIN + key_width + 12
+    for title, commands in groups:
         rows.extend(text_rows([(title, 'section')], width))
-        rows.extend(command_rows(commands, width, 'command'))
+        for key, action in commands:
+            if width - action_x - MARGIN < 50:
+                rows.extend(command_rows(((key, action),), width, 'command'))
+                continue
+            action_rows = tuple(_shortcut_lines(action, width - action_x - MARGIN, measure=guide_width))
+            rows.append(('command', (ShortcutRun(MARGIN, key, True), ShortcutRun(action_x, action_rows[0]))))
+            rows.extend(('command', (ShortcutRun(action_x, line),)) for line in action_rows[1:])
     return tuple(rows)
 
 
+@lru_cache(maxsize=32)
+def help_columns(width):
+    count = min(3, max(1, width // 252))
+    column_width = width // count
+    groups = len(KEY_GUIDE)
+    # Keep whole groups in reading order and minimize the tallest column.
+    blocks = {(first, last): guide_rows(KEY_GUIDE[first:last], column_width)
+              for first in range(groups) for last in range(first + 1, groups + 1)}
+    choices = (tuple(blocks[first, last] for first, last in zip((0, *cuts), (*cuts, groups)))
+               for cuts in combinations(range(1, groups), count - 1))
+    columns = min(choices, key=lambda cols: max(map(rows_height, cols)))
+    return column_width, columns
+
+
 def row_height(style):
-    return SHORTCUT_ROW_HEIGHT if style in COMMAND_STYLES else FONTS[style][1]
+    if style in COMMAND_STYLES:
+        return SHORTCUT_ROW_HEIGHT if style == 'keys' else HELP_ROW_HEIGHT
+    return FONTS[style][1]
 
 
 def rows_height(rows):
@@ -318,37 +373,129 @@ def static_panel(width, rows):
     return panel
 
 
-def footer_panels(base, keys, details, width, height, page, show_help):
-    rows = text_rows(base, width)
-    compact = command_rows(keys, width)
-    extra = help_rows(width) if show_help else text_rows(details, width)
-    budget = height - min(160, height//3) - 8 - rows_height(rows) - rows_height(compact)
-    if extra and rows_height(extra) > budget:
-        page_size = max(1, (budget - SHORTCUT_ROW_HEIGHT) // max(row_height(style) for style, _ in extra))
-        pages = math.ceil(len(extra) / page_size)
-        page %= pages
-        extra = (extra[page*page_size:(page+1)*page_size]
-                 + command_rows((('Tab', f'Next page ({page+1}/{pages})'),), width))
-    panels = (draw_panel(width, rows), static_panel(width, compact))
+@lru_cache(maxsize=32)
+def compact_height(width):
+    lines = FONTS['title'][1] + FONTS['text'][1] * (3 if width < 440 else 2)
+    return 8 + lines + max(rows_height(command_rows((('?', 'Hide help'), *keys), width))
+                           for keys in COMPACT_KEYS.values())
+
+
+def compact_rows(base, width):
+    rows = []
+    for index, (text, style) in enumerate(base):
+        count = 2 if index == 1 and width < 440 else 1
+        lines = list(text_lines(text, style, width - 2 * MARGIN))
+        if len(lines) > count:
+            last = lines[count - 1]
+            while last and text_width(last + '...', style) > width - 2 * MARGIN:
+                last = last[:-1]
+            lines[count - 1] = last.rstrip() + '...'
+        rows.extend((style, (TextRun(MARGIN, line),)) for line in lines[:count])
+        rows.extend((style, ()) for _ in range(count - len(lines)))
+    return tuple(rows)
+
+
+@dataclass(frozen=True)
+class WindowLayout:
+    image: tuple
+    footer_width: int
+    footer_height: int
+    extra: str
+    extra_height: int = 0
+    side_width: int = 0
+
+
+@lru_cache(maxsize=32)
+def window_layout(size, limits, viewport, extra):
+    native_w, native_h = size
+    window_w, window_h = viewport
+    max_w, max_h = min(window_w, limits[0]), min(window_h, limits[1])
+
+    def fit_preview(reserved, width_limit=max_w):
+        available = max_h
+        while True:
+            scale = min(width_limit / native_w, available / native_h)
+            width, height = max(1, round(native_w * scale)), max(1, round(native_h * scale))
+            footer_w = max(width, min(320, window_w))
+            footer_h = compact_height(footer_w)
+            remaining = window_h - height - footer_h - reserved
+            if remaining >= 0 or height == 1:
+                return (width, height), footer_w, footer_h
+            available = max(1, height + remaining)
+
+    image, width, height = fit_preview(0)
+    if extra == 'help':
+        bottom = max(map(rows_height, help_columns(width)[1])) + 4
+        if image[1] + height + bottom <= window_h:
+            return WindowLayout(image, width, height, extra, bottom)
+        if window_w >= 824:
+            side_image, side_footer, side_status = fit_preview(0, min(max_w, window_w - 504))
+            side = min(820, window_w - side_footer)
+            side_height = max(map(rows_height, help_columns(side)[1])) + 4
+            if side_height <= window_h:
+                return WindowLayout(side_image, side_footer, side_status, extra, side_height, side)
     if extra:
-        panels += (static_panel(width, extra) if show_help else draw_panel(width, extra),)
-    return panels
+        reserved = min(330, window_h // 2, max(0, window_h - compact_height(min(320, window_w)) - 1))
+        image, width, height = fit_preview(reserved)
+        return WindowLayout(image, width, height, extra, reserved)
+    return WindowLayout(image, width, height, extra)
 
 
-def footer_height(panels):
-    return 8 + sum(panel.shape[0] for panel in panels)
+def paged_columns(width, height, columns, page, *, cached):
+    panel = np.full((height, width, 3), PANEL_BG, np.uint8)
+    if not height:
+        return panel
+    column_width = width // len(columns)
+    page_size = max(map(len, columns))
+    pages = 1
+    if max(map(rows_height, columns)) + 4 > height:
+        available = height - SHORTCUT_ROW_HEIGHT - 4
+        page_size = max(1, available // max(row_height(style) for col in columns for style, _ in col))
+        pages = math.ceil(max(map(len, columns)) / page_size)
+    page %= pages
+    for index, rows in enumerate(columns):
+        visible = rows[page * page_size:(page + 1) * page_size]
+        content = (static_panel if cached else draw_panel)(column_width, visible)
+        x = index * column_width
+        panel[:min(height, len(content)), x:x + column_width] = content[:height]
+    if pages > 1 and height >= SHORTCUT_ROW_HEIGHT:
+        draw_shortcut_row(panel[-SHORTCUT_ROW_HEIGHT:],
+                          shortcut_rows((('Tab', f'Next page ({page+1}/{pages})'),), width)[0])
+    return panel
 
 
-def with_footer(display, panels, panel_w):
-    height,width=display.shape[:2]
-    canvas=np.zeros((height+footer_height(panels),panel_w,3),np.uint8)
+@lru_cache(maxsize=32)
+def help_panel(width, height, page):
+    panel = paged_columns(width, height, help_columns(width)[1], page, cached=True)
+    panel.setflags(write=False)
+    return panel
+
+
+def with_panels(display, layout, base, keys, details, page):
+    width, height = layout.image
+    footer_w, footer_h = layout.footer_width, layout.footer_height
+    side, extra_h = layout.side_width, layout.extra_height
+    total_h = max(height + footer_h, extra_h) if side else height + footer_h + extra_h
+    canvas = np.empty((total_h, footer_w + side, 3), dtype=np.uint8)
+    canvas[:height, :width] = display
+    canvas[:height, width:] = PANEL_BG
     canvas[height:] = PANEL_BG
-    canvas[:height,:width]=display
-    y = height+4
-    for panel in panels:
-        end = y+panel.shape[0]
-        canvas[y:end] = panel
-        y = end
+    status_panel = draw_panel(footer_w, compact_rows(base, footer_w))
+    keys_panel = static_panel(footer_w, command_rows(keys, footer_w))
+    y = height + 4
+    canvas[y:y + len(status_panel), :footer_w] = status_panel
+    y += len(status_panel)
+    canvas[y:y + len(keys_panel), :footer_w] = keys_panel
+    if layout.extra == 'help':
+        extra_panel = help_panel(side or footer_w, extra_h, page)
+        if side:
+            canvas[:extra_h, footer_w:] = extra_panel
+            canvas[:, footer_w:footer_w + 2] = SECTION_BG
+        else:
+            canvas[height + footer_h:] = extra_panel
+    elif details:
+        canvas[height + footer_h:] = paged_columns(
+            footer_w, extra_h, (text_rows(details, footer_w),), page, cached=False)
     return canvas
 
 
@@ -458,13 +605,14 @@ def run_gui(session):
     roi_view=args.view=='roi'
     sharpness_scope=args.sharpness_scope
     sharpness=SharpnessHistory(args.sharpness_seconds, sharpness_scope) if args.sharpness_history else None
-    shown=mapping=anchor=mouse_rect=None
+    shown=mapping=drag=mouse_rect=None
     pending=None
     reference_action=None
     queued=deque()
     action=None
     status='Waiting for camera frame'
     dirty=True
+    drag_dirty=False
     error_notice=''
     requested=None
     display_times=deque(maxlen=32)
@@ -479,21 +627,28 @@ def run_gui(session):
     saved_until=0
     selected=[k for k in ISP_NAMES if k in session.cap.controls]
     isp=args.isp_select or (selected[0] if selected else None)
-    screen_w,screen_h = screen_size()
-    viewport = max(320, screen_w-24), max(300, screen_h-65)
+    platform = qt_platform()
+    viewport = desktop_viewport(platform)
+    if args.debug:
+        print(f'GUI viewport {viewport[0]}x{viewport[1]} | Qt platform {platform or "default"}', flush=True)
 
     def mouse(event,x,y,flags,param):
-        nonlocal anchor,mouse_rect
-        if mapping is None or editor:
-            anchor=None
+        nonlocal drag, drag_dirty, mouse_rect
+        if mapping is None or editor or mode == 'REFERENCE':
             return
-        if event==cv2.EVENT_LBUTTONDOWN:
-            anchor=(mapping,(x,y))
-        elif event==cv2.EVENT_LBUTTONUP and anchor:
-            original,first=anchor
-            anchor=None
-            if original==mapping:
-                mouse_rect=mapping.drag(first,(x,y))
+        if event == cv2.EVENT_LBUTTONDOWN and mapping.native_cell(x, y) is not None:
+            drag = mapping, (x, y), (x, y)
+            drag_dirty = True
+        elif drag and drag[0] == mapping:
+            _, first, last = drag
+            point = mapping.clamp(x, y)
+            if event == cv2.EVENT_MOUSEMOVE and point != last:
+                drag = mapping, first, point
+                drag_dirty = True
+            elif event == cv2.EVENT_LBUTTONUP:
+                drag = None
+                drag_dirty = True
+                mouse_rect = mapping.drag(first, point)
 
     def submit(kind,fn,*params,**kwargs):
         nonlocal pending,action,started
@@ -568,41 +723,48 @@ def run_gui(session):
                     if fresh in ('preview', 'tune'):
                         sharpness.observe(shown, regions.active, sample_time)
                     dirty |= sharpness.advance(sample_time)
-                if dirty:
+                if dirty or drag_dirty:
                     t=perf_counter_ns()
-                    if shown is not None:
-                        canvas,mapping=render(shown,regions.active,roi_view,hist,metrics,
-                            error_notice or status,args,mode=mode,selected_isp=isp,
-                            fps=fps if mode=='LIVE' else None,viewport=viewport,page=page,requested=requested,
-                            sharpness=sharpness)
-                    else:
-                        size=regions.active.xywh[2:] if roi_view else regions.size
-                        w,h=size[::-1] if args.rotate in (90,270) else size
-                        panel_w = min(viewport[0], max(min(viewport[0], 780), args.display_width))
-                        base, keys = status_rows(mode, session.cap.camera, args.preview_mode,
-                                                 None, '', error_notice or status, args.show_keys)
-                        panels = footer_panels(base, keys, [], panel_w, viewport[1], page, args.show_keys)
-                        scale=min(args.display_width/w, panel_w/w, args.display_height/h,
-                                  (viewport[1]-footer_height(panels))/h)
-                        blank=np.zeros((max(1,round(h*scale)),max(1,round(w*scale)),3),np.uint8)
-                        canvas=with_footer(blank,panels,panel_w)
-                        mapping=None
-                    if editor:
-                        if editor=='menu':
-                            prompt='White balance'
-                            keys=(('A','Auto'), ('K','Lock displayed gains'), ('R','Enter gains'), ('Esc','Return'))
+                    if dirty:
+                        if shown is not None:
+                            canvas,mapping=render(shown,regions.active,roi_view,hist,metrics,
+                                error_notice or status,args,mode=mode,selected_isp=isp,
+                                fps=fps if mode=='LIVE' else None,viewport=viewport,page=page,requested=requested,
+                                sharpness=sharpness)
                         else:
-                            prompt=f'{editor} > {edit_text}_'
-                            keys=(('Enter','Apply'), ('Backspace','Delete'), ('Esc','Cancel'))
-                        panel_w = canvas.shape[1]
-                        panels = (draw_panel(panel_w, text_rows([(prompt,'notice')], panel_w)),
-                                  static_panel(panel_w, command_rows(keys, panel_w)))
-                        help_panel=with_footer(canvas[:0], panels, panel_w)
-                        canvas[:len(help_panel)] = help_panel
-                    cv2.imshow(TITLE,canvas)
+                            size = regions.active.xywh[2:] if roi_view else regions.size
+                            oriented = size[::-1] if args.rotate in (90, 270) else size
+                            layout = window_layout(oriented, (args.display_width, args.display_height), viewport,
+                                                   'help' if args.show_keys else 'measurements' if args.analysis == 'show' else '')
+                            base, keys = status_rows(mode, session.cap.camera, args.preview_mode,
+                                                     None, '', error_notice or status, args.show_keys)
+                            blank = np.zeros((*layout.image[::-1], 3), np.uint8)
+                            canvas = with_panels(blank, layout, base, keys, [], page)
+                            mapping = None
+                        if editor:
+                            if editor=='menu':
+                                prompt='White balance'
+                                keys=(('A','Auto'), ('K','Lock displayed gains'), ('R','Enter gains'), ('Esc','Return'))
+                            else:
+                                prompt=f'{editor} > {edit_text}_'
+                                keys=(('Enter','Apply'), ('Backspace','Delete'), ('Esc','Cancel'))
+                            panel_w = canvas.shape[1]
+                            notice = draw_panel(panel_w, text_rows([(prompt, 'notice')], panel_w))
+                            shortcuts = static_panel(panel_w, command_rows(keys, panel_w))
+                            canvas[:len(notice)] = notice
+                            canvas[len(notice):len(notice) + len(shortcuts)] = shortcuts
+                        if drag and (editor or drag[0] != mapping):
+                            drag = None
+                    if drag:
+                        preview = canvas.copy()
+                        draw_drag(preview, drag)
+                        cv2.imshow(TITLE, preview)
+                    else:
+                        cv2.imshow(TITLE, canvas)
                     rendered=perf_counter_ns()
                     display_ns=rendered-t
                     dirty=False
+                    drag_dirty=False
                 t=perf_counter_ns()
                 code=cv2.waitKey(10)
                 now=perf_counter_ns()
@@ -711,7 +873,7 @@ def run_gui(session):
                         fps=None
                         error_notice=status=''
                         requested=None
-                        anchor=None
+                        drag=None
                         dirty=True
                         command=None
                 if command:
@@ -757,7 +919,7 @@ def run_gui(session):
                                 submit('region',session.apply_af_region)
                         elif key=='r':
                             args.rotate=(args.rotate+90)%360
-                            anchor=None
+                            drag=None
                         elif key=='t':
                             args.analysis='hide' if args.analysis=='show' else 'show'
                             page=0

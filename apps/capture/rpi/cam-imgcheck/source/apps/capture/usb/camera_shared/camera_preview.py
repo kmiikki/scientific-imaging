@@ -94,18 +94,18 @@ def shortcut_width(text, key=False):
     return cv2.getTextSize(text, *(_KEY_ADVANCE if key else _ACTION_ADVANCE))[0][0]
 
 
-def _shortcut_lines(text, width, key=False):
+def _shortcut_lines(text, width, key=False, measure=shortcut_width):
     line = ''
     for word in text.split():
         candidate = f'{line} {word}'.strip()
-        if line and shortcut_width(candidate, key) > width:
+        if line and measure(candidate, key) > width:
             yield line
             line = word
         else:
             line = candidate
-        while len(line) > 1 and shortcut_width(line, key) > width:
+        while len(line) > 1 and measure(line, key) > width:
             end = len(line)-1
-            while end > 1 and shortcut_width(line[:end], key) > width:
+            while end > 1 and measure(line[:end], key) > width:
                 end -= 1
             yield line[:end]
             line = line[end:]

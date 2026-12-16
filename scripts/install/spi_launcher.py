@@ -13,7 +13,7 @@ import subprocess
 import sys
 import textwrap
 
-VERSION = "1.2.4"
+VERSION = "1.2.5"
 MANAGER = "scientific-imaging-apps-v1"
 IDENT = r"[a-zA-Z0-9_][a-zA-Z0-9._-]*"
 HERE = Path(__file__).resolve().parent
@@ -66,7 +66,7 @@ def check_command(target, profile, *, allow_absent=False):
     return command, link
 
 
-def read_record(target, path, name, *, object_pairs_hook=None):
+def read_record(target, path, name, *, object_pairs_hook=None, whole=False):
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022
             or info.st_uid not in (0, os.geteuid())):
@@ -76,7 +76,7 @@ def read_record(target, path, name, *, object_pairs_hook=None):
             or record.get("target") != str(target) or not isinstance(record.get("profile"), dict)
             or record["profile"].get("name") != name):
         raise ValueError("application belongs to another installation: " + str(path))
-    return record["profile"]
+    return record if whole else record["profile"]
 
 
 def linux_applications(target, platform):

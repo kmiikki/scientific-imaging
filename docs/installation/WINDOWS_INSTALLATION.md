@@ -101,7 +101,11 @@ viewer. In SSH and headless sessions the command prints the absolute local
 path. Updates replace the managed PDFs and removal clears managed shortcuts.
 Custom prefixes support the PowerShell launcher and the umbrella menu.
 
-Repeated identical installation/update reports `KEEP`. Reinstall restores
+Install and update show the suite and application versions, the changes,
+and counts for unchanged applications. A changed payload can retain its
+application version. Use `--verbose` for unchanged commands, the
+interpreter and installation paths, and the payload SHA-256. Use
+`--debug` for error tracebacks. Reinstall restores
 missing managed files. An update of a full installation selects every command in the new catalog. An explicit installation keeps its previous selection by default.
 When updating or reinstalling from the 90-command pilot, the installer
 reports the eleven retired commands and removes their verified files.

@@ -87,6 +87,43 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual((self.target/'lib/demo-1/defaults.txt').read_text(), 'new application defaults')
         self.assertEqual(self.python_step('remove'), 'REMOVED')
 
+    def test_update_output_separates_versions_from_payload_ids(self):
+        self.entries['demo']['version'] = '2.1.0'
+        self.python_step('install')
+        self.a.app = ['demo']
+        self.a.all = False
+        self.a.category = None
+        self.a.science_root = None
+        self.a.repair = False
+        self.a.action = 'update'
+        self.version = 'new-payload-id'
+
+        def display(plan, verbose=False):
+            with (patch.object(m, 'build', self.build), patch.object(m, 'ROOT', self.source),
+                  patch.object(m, 'dependencies', return_value=[]),
+                  contextlib.redirect_stdout(io.StringIO()) as terminal):
+                report, status = m.run(self.a, self.entries, 'rpi', plan=plan)
+                self.assertEqual(status, 0)
+                m.display(report, verbose=verbose)
+            return terminal.getvalue(), report['applications'][0]
+
+        normal, row = display(True)
+        self.assertRegex(normal, r'demo\s+2\.1\.0\s+2\.1\.0\s+Payload update')
+        self.assertNotIn('new-payload-id', normal)
+        self.assertEqual(row['status'], 'READY')
+        detailed, _ = display(True, verbose=True)
+        self.assertIn('Target payload: new-payload-id', detailed)
+        self.assertIn('Interpreter:', detailed)
+        self.entries['demo']['version'] = '2.0.9'
+        plan, _ = display(True)
+        self.assertRegex(plan, r'demo\s+2\.1\.0\s+2\.0\.9\s+Downgrade')
+        result, row = display(False)
+        self.assertRegex(result, r'demo\s+2\.1\.0\s+2\.0\.9\s+Downgrade')
+        self.assertEqual(row['installed_version'], 'new-payload-id')
+        repeat, _ = display(True)
+        self.assertIn('Unchanged: 1', repeat)
+        self.assertNotIn('demo', repeat)
+
     def test_extra_user_file_blocks_update_and_removal(self):
         self.python_step('install')
         data = self.target/'lib/demo-1/observations.csv'
@@ -250,13 +287,13 @@ class InstallerTests(unittest.TestCase):
               patch.object(m,'catalog',return_value=entries), patch.object(m,'dependencies',return_value=[]),
               patch.object(m,'build',self.build)):
             for action, options, expect in [
-                ('diagnose',[],'PASS'),('update',[],'KEEP'),('remove',['--plan'],'READY')
+                ('diagnose',[],'PASS '),('update',[],'Unchanged: 1'),('remove',['--plan'],'READY ')
             ]:
                 args = ['sci_apps.py',action,'--target',str(self.target),'--all',*options]
                 report = io.StringIO()
                 with patch.object(sys,'argv',args), contextlib.redirect_stdout(report):
                     self.assertEqual(m.main(),0)
-                self.assertIn(expect + (': 1' if expect == 'KEEP' else ' '),report.getvalue())
+                self.assertIn(expect,report.getvalue())
                 self.assertNotIn('other',report.getvalue())
                 self.assertTrue((self.target/'bin/demo').is_symlink())
             args = ['sci_apps.py','remove','--target',str(self.target),'--all']
@@ -549,7 +586,7 @@ class InstallerTests(unittest.TestCase):
             call('update', '--all', '--plan')
             self.assertFalse(exe.exists())
             self.assertEqual(list(menu.iterdir()), [])
-            self.assertIn('INSTALLED            spi-docs', call('update', '--all'))
+            self.assertRegex(call('update', '--all'), r'spi-docs\s+-\s+\S+\s+Install')
             self.assertEqual(subprocess.check_output([exe, '--version'], env=environment, text=True).strip(),
                              'spi-docs ' + m.SUITE_VERSION)
             for name in ('manual', 'color'):
@@ -577,7 +614,7 @@ class InstallerTests(unittest.TestCase):
             for asset in entries['spi-docs']['payload_files']:
                 if asset.endswith('.pdf'):
                     (self.source / asset).write_bytes(b'%PDF-1.7\nUpdated synthetic offline manual fixture\n')
-            self.assertIn('UPDATED              spi-docs', call('update', '--all'))
+            self.assertRegex(call('update', '--all'), r'spi-docs\s+\S+\s+\S+\s+Payload update')
             self.assertFalse(old_release.exists())
             self.assertEqual(len(list(menu.glob('*.desktop'))), 2)
             with patch.object(m, 'engine', side_effect=ValueError('payload removal refused')):
@@ -602,7 +639,7 @@ class InstallerTests(unittest.TestCase):
               patch.object(m,'native_component',return_value='READY')):
             self.assertEqual(m.main(),0)
         self.assertIn('Install standard applications (recommended)',screen.getvalue())
-        self.assertIn('READY',screen.getvalue())
+        self.assertIn('To be installed:',screen.getvalue())
         self.assertIn('Apply this installation plan',answer.call_args.args[0])
         self.assertFalse(self.target.exists())
 
@@ -682,8 +719,8 @@ class InstallerTests(unittest.TestCase):
               contextlib.redirect_stdout(io.StringIO()) as out):
             self.assertEqual(m.main(),0)
             self.assertEqual(m.main(),0)
-        self.assertEqual(out.getvalue().count('INSTALLED '),2)
-        self.assertIn('KEEP: 2',out.getvalue())
+        self.assertIn('Installed: 2',out.getvalue())
+        self.assertIn('Unchanged: 2',out.getvalue())
         for name in entries:
             link=self.target/'bin'/name
             self.assertEqual(os.readlink(link),'../lib/'+name+'-1/entry.py')

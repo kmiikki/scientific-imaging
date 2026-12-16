@@ -200,7 +200,7 @@ def run(args, *, cameras=None, factory=None, gui=None):
                 print(i,json.dumps(rc._diagnostic_json(mode),default=str))
             return
         if not args.once and gui is None and sys.platform.startswith('linux') and not (
-                os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+                os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY') or os.environ.get('WAYLAND_SOCKET')):
             raise ValueError('No display session; use --once for a headless test')
         mode=rc._choose_mode(cap.modes,args.sensor_mode)
         tree, sources = rc._resolve_config(Path.cwd(), args.config)
@@ -306,4 +306,5 @@ def main(argv=None):
 
 
 if __name__=='__main__':
+    sys.dont_write_bytecode = True
     sys.exit(main())

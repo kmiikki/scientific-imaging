@@ -35,13 +35,17 @@ RECEIPT = ".spi-manifest.json"
 LAUNCHER = "scripts/install/spi_launcher.py"
 DESKTOP = "scripts/install/spi_desktop.py"
 MANAGEMENT = ("scripts/install/app-catalog.json", "scripts/install/windows/windows-catalog.json",
-              "scripts/install/windows/spi_windows.py", "scripts/install/windows/spi.ps1", LAUNCHER, DESKTOP)
+              "scripts/install/windows/spi_windows.py", "scripts/install/windows/spi.ps1", LAUNCHER, DESKTOP,
+              "scripts/install/spi_output.py")
 spec = importlib.util.spec_from_file_location("spi_launcher", SOURCE / LAUNCHER)
 launcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launcher)
 spec = importlib.util.spec_from_file_location("spi_desktop", SOURCE / DESKTOP)
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)
+spec = importlib.util.spec_from_file_location("spi_output", SOURCE / MANAGEMENT[-1])
+output = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(output)
 
 
 def digest(data):
@@ -69,9 +73,9 @@ def safe_path(path):
             raise ValueError(f"Redirected path: {item}")
 
 
-def source_map(source, entries):
+def payload_paths(source, entries):
     """Keep dynamic imports in the original layout. Share one library per installation."""
-    names = set(MANAGEMENT) | {r["path"] for r in entries.values()}
+    names = {r["path"] for r in entries.values()}
     for row in entries.values():
         for name in (*row.get("payload_files", ()), *row.get("extra_payload_files", ())):
             path = PurePosixPath(name)
@@ -102,6 +106,11 @@ def source_map(source, entries):
         names.update(("apps/capture/usb/tools/windows_le_smoke.py", "apps/capture/usb/tools/windows_le_smoke.ps1"))
     if "plot_awb.py" in entries:
         names.add("apps/calibration/awb/awb_analysis.py")
+    return names
+
+
+def source_map(source, entries):
+    names = set(MANAGEMENT) | payload_paths(source, entries)
     for name in names:
         safe_path(source / name)
     return {name: digest((source / name).read_bytes()) for name in sorted(names)}
@@ -334,7 +343,50 @@ def menu_applications(root):
         return installed
 
 
-def perform(action, root, source, requested=(), dry=False, command=(), probe=dependencies, *, cwd=None):
+def lifecycle_rows(current, source, old, found, new, previous, selected, reinstall):
+    installed = old["commands"] if old else {}
+    old_files = old["files"] if old else {}
+    missing = old_files.keys() - found.keys()
+    rows = []
+    for name in sorted(installed.keys() | selected.keys()):
+        before = previous.get(name, {}).get("version")
+        after = selected.get(name, {}).get("version")
+        if name in installed:
+            old_entry = dict(previous.get(name, {}), path=installed[name])
+            before_paths = payload_paths(current, {name: old_entry})
+        else:
+            before_paths = set()
+        if name in selected:
+            after_paths = payload_paths(source, {name: selected[name]})
+            if name in ("spi", "spi-docs"):
+                after_paths.update(MANAGEMENT)
+                before_paths.update(MANAGEMENT)
+        else:
+            after_paths = set()
+        if name not in selected:
+            kind = "Remove"
+        elif name not in installed:
+            kind = "Install"
+        elif reinstall and missing.intersection(before_paths | after_paths):
+            kind = "Repair"
+        elif before != after or any(old_files.get(path) != new["files"].get(path)
+                                    for path in before_paths | after_paths):
+            kind = output.version_action(before, after)
+        else:
+            kind = "Reinstall" if reinstall else "Keep"
+        target_path = selected[name]["path"] if name in selected else None
+        command = current / (target_path or installed[name])
+        before_sha = old_files.get(installed.get(name), "-")
+        after_sha = new["files"].get(target_path, "-")
+        rows.append(dict(name=name, before=output.version_label(before, present=name in installed),
+                         after=output.version_label(after, present=name in selected), action=kind,
+                         details=[f"Command: {command}",
+                                  f"Command SHA-256: {before_sha} -> {after_sha}"]))
+    return rows
+
+
+def perform(action, root, source, requested=(), dry=False, command=(), probe=dependencies, *,
+            cwd=None, verbose=False, debug=False):
     safe_path(root)
     root = root.resolve()
     interpreter_root = Path(sys.prefix).resolve()
@@ -355,8 +407,9 @@ def perform(action, root, source, requested=(), dry=False, command=(), probe=dep
             require_write_access(root)
         recover(root, apply=mutate)
         old = None
+        found = {}
         if current.exists():
-            old = inspect(current, root, partial=action == "reinstall")[0]
+            old, found, _ = inspect(current, root, partial=action == "reinstall")
         if mutate and old:
             with runtime_lease(current, shared=False):
                 pass
@@ -414,21 +467,55 @@ def perform(action, root, source, requested=(), dry=False, command=(), probe=dep
             with runtime_lease(current, shared=True):
                 management.close()
                 return subprocess.run([*invocation, *command[1:]], env=env, cwd=cwd).returncode
-        print("Python", sys.executable, sys.version.split()[0])
-        print("Windows commands", ", ".join(sorted(names)))
-        probe(selected)
         if action == "diagnose":
+            print("Python", sys.executable, sys.version.split()[0])
+            print("Windows commands", ", ".join(sorted(names)))
+            probe(selected)
             print("PASS", old["version"])
             return 0
+
+        reporter = management.enter_context(output.Progress(verbose=verbose or debug))
+        reporter.update("Checking selected applications and dependencies.")
         new = manifest(source, root, selected, selection)
-        print("Payload SHA-256", new["version"], "files", len(new["files"]))
+        try:
+            previous_catalog = catalog(current) if old else {}
+        except FileNotFoundError:
+            # A repair can restore either catalog from the new distribution.
+            previous_catalog = {}
+        suite = output.version_label(previous_catalog.get("spi", {}).get("version"), present=bool(old))
+        target_suite = lookup.get("spi", {}).get("version") or launcher.VERSION
+        rows = lifecycle_rows(current, source, old, found, new, previous_catalog, selected, action == "reinstall")
+
+        def summarize(*, blocked=False):
+            reporter.clear()
+            title = ("update" if old else "install") if action == "plan" else action
+            display_rows = rows
+            if blocked:
+                display_rows = [dict(row, action="Blocked", after=row["before"] if mutate else row["after"])
+                                if row["action"] != "Keep" else row for row in rows]
+            resulting_suite = suite if blocked and mutate else target_suite
+            output.lifecycle_summary(title, suite, resulting_suite, display_rows, plan=not mutate,
+                                     verbose=verbose or debug, source=target_suite, errors=int(blocked))
+            if not blocked and old and old["version"] != new["version"] and all(row["action"] == "Keep" for row in rows):
+                print("Shared installer or runtime metadata " + ("updated." if mutate else "will be updated."))
+            if verbose or debug:
+                print(f"Interpreter: {sys.executable} ({sys.version.split()[0]})")
+                print(f"Installation: {current}")
+                print(f"Installed payload SHA-256: {old['version'] if old else '-'}")
+                print(f"Target payload SHA-256: {new['version']} ({len(new['files'])} files)")
+
+        try:
+            probe(selected)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            summarize(blocked=True)
+            raise
         if old == new and action != "reinstall":
             if mutate and "spi-docs" in old["commands"]:
                 desktop.sync_windows(root, install=True)
-            print("KEEP", current)
+            summarize()
             return 0
         if not mutate:
-            print("PLAN", current)
+            summarize()
             return 0
         if action == "install" and old:
             raise ValueError("Use update for a changed installation")
@@ -436,13 +523,16 @@ def perform(action, root, source, requested=(), dry=False, command=(), probe=dep
         stage = root / ".spi-next"
         previous = root / ".spi-previous"
         try:
+            reporter.update("Staging the managed runtime.")
             stage_payload(source, stage, new)
+            reporter.update("Verifying the staged runtime.")
             inspect(stage, root)
             if old:
                 current.rename(previous)
             stage.rename(current)
         except BaseException:
             recover(root, apply=True)
+            summarize(blocked=True)
             raise
         if old:
             purge(previous, root)
@@ -450,7 +540,7 @@ def perform(action, root, source, requested=(), dry=False, command=(), probe=dep
             desktop.sync_windows(root, install=True)
         elif old and "spi-docs" in old["commands"]:
             desktop.sync_windows(root, install=False)
-        print("INSTALLED", current)
+        summarize()
         return 0
 
 
@@ -466,6 +556,8 @@ def main(argv=None):
         sub = commands.add_parser(action)
         if action in ("install", "plan", "update", "reinstall", "repair"):
             sub.add_argument("--app", action="append", default=[])
+            sub.add_argument("--verbose", action="store_true", help="show unchanged applications and payload details")
+            sub.add_argument("--debug", action="store_true", help="show detailed installer output and error tracebacks")
         if action in ("install", "update", "reinstall", "repair", "remove"):
             sub.add_argument("--plan", action="store_true")
         if action == "run":
@@ -488,12 +580,15 @@ def main(argv=None):
         return launcher.dispatch(args, lambda: menu_applications(args.target), run)
     action = "reinstall" if args.action == "repair" else args.action
     return perform(action, args.target, SOURCE, getattr(args, "app", ()),
-                   getattr(args, "plan", False), getattr(args, "command", ()))
+                   getattr(args, "plan", False), getattr(args, "command", ()),
+                   verbose=getattr(args, "verbose", False), debug=getattr(args, "debug", False))
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        if "--debug" in sys.argv[1:]:
+            raise
         print(f"SPi: {error}", file=sys.stderr)
         sys.exit(1)

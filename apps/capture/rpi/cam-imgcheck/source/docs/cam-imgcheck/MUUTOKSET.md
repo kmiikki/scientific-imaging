@@ -1,5 +1,11 @@
 # Cam-imgcheck version history
 
+## SPi 0.3.2
+
+- Match the preview, status and grouped help layout to the available work area.
+- Show the provisional manual ROI during dragging and commit it on release.
+- Select the Qt platform for the running process when the user has left it unset.
+
 ## SPi 0.3.1
 
 - Stack Now and Max when they need separate lines in the sharpness graph.

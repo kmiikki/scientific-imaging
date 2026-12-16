@@ -22,8 +22,8 @@ From the reviewed source, preview the existing selections with
 `sudo ./update.sh --all`, then `./diagnose.sh --all`. On Windows, use the
 new source and the [managed update procedure](../installation/WINDOWS_INSTALLATION.md).
 
-The new [User Guide](../manuals/Scientific_Imaging_1.2.4_User_Guide.pdf)
-and [Color Calibration Guide](../manuals/Scientific_Imaging_1.2.4_Color_Calibration_Guide.pdf)
+The new [User Guide](https://github.com/kmiikki/scientific-imaging/blob/cc94e0a7bb2230bfa01e5942c03f4b7ae6b9338b/docs/manuals/Scientific_Imaging_1.2.4_User_Guide.pdf)
+and [Color Calibration Guide](https://github.com/kmiikki/scientific-imaging/blob/cc94e0a7bb2230bfa01e5942c03f4b7ae6b9338b/docs/manuals/Scientific_Imaging_1.2.4_Color_Calibration_Guide.pdf)
 are available offline through `spi-docs manual` and `spi-docs color`.
 
 ## Verification

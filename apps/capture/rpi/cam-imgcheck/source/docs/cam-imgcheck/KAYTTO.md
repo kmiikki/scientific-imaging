@@ -1,4 +1,4 @@
-# cam-imgcheck.py 0.3.1
+# cam-imgcheck.py 0.3.2
 
 Commands in this guide run from the bundled `source/` directory. For the repository
 launcher, see the [repository usage guide](../../../../../../../docs/cam-imgcheck/README.md).
@@ -8,6 +8,11 @@ launcher, see the [repository usage guide](../../../../../../../docs/cam-imgchec
 Use a working graphical camera session. This example selects the reported IMX708
 index, 30 ms exposure and gain 2. LIVE FAST displays RGB lores. LIVE VERIFIED and
 still captures use the RGB888 main stream from the same configuration.
+
+The preview preserves its aspect ratio when rotated. The grouped help opens
+with `?` and fits below or beside the preview. Start a manual ROI inside the
+image, drag the yellow outline in LIVE or PAUSED, and release to apply the ROI.
+The selection stops at the image edge and is stored in native main coordinates.
 
 Check `--list-cameras` for the index on your Pi. USB/UVC devices do not appear in
 the CSI list. The only CSI camera is selected automatically. With several CSI

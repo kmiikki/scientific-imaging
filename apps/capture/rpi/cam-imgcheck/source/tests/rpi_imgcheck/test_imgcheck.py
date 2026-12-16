@@ -418,7 +418,8 @@ class Tests(unittest.TestCase):
         self.write_json()
         callbacks={}
         def gui(s):
-            phases=iter(('drag','v','h','u','s','wait-save','u',' ','wait-review','s','wait-new','o','q'))
+            from imgcheck import gui as ui
+            phases=iter(('drag','release','v','h','u','s','wait-save','u',' ','wait-review','s','wait-new','o','q'))
             phase=next(phases)
             deadline=time.monotonic()+8
             def key(delay):
@@ -439,16 +440,26 @@ class Tests(unittest.TestCase):
                 if item=='drag':
                     cb=callbacks['mouse']
                     cb(cv2.EVENT_LBUTTONDOWN,5,7,0,None)
+                    cb(cv2.EVENT_MOUSEMOVE,13,17,cv2.EVENT_FLAG_LBUTTON,None)
+                    return -1
+                if item=='release':
+                    self.assertEqual(s.regions.active.source, 'json')
+                    self.assertEqual(analyze_drag.call_count, 0)
+                    self.assertTrue(np.array_equal(callbacks['canvas'][17,13], (40,220,255)))
+                    cb=callbacks['mouse']
                     cb(cv2.EVENT_LBUTTONUP,13,17,0,None)
                     return -1
                 return ord(item) if len(item)==1 else -1
             first_stamp=[None]
             with patch.object(cv2,'namedWindow'), patch.object(cv2,'setMouseCallback',
-                    side_effect=lambda title,cb:callbacks.update(mouse=cb)), patch.object(cv2,'imshow'), \
+                    side_effect=lambda title,cb:callbacks.update(mouse=cb)), patch.object(
+                    cv2,'imshow',side_effect=lambda _,canvas:callbacks.update(canvas=canvas)), \
                     patch.object(cv2,'waitKey',side_effect=key), patch.object(cv2,'getWindowProperty',return_value=1), \
-                    patch.object(cv2,'destroyWindow') as closed:
+                    patch.object(cv2,'destroyWindow') as closed, patch.object(
+                        ui,'analyze_patch',wraps=ui.analyze_patch) as analyze_drag:
                 run_gui(s)
             closed.assert_called_once()
+            self.assertGreater(analyze_drag.call_count, 0)
         self.session(gui,'--no-live','--display-width','128','--display-height','96','--number','1','--no-datetime')
         out=self.cwd/'output'
         first=json.loads((out/'img-0001.json').read_text())
@@ -495,10 +506,12 @@ assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
 """
         env=os.environ.copy()
         env.pop('PYTHONPATH',None)
-        p=subprocess.run([sys.executable,'-IB','-c',code,str(entry)],cwd=self.cwd,env=env,
+        env.pop('PYTHONDONTWRITEBYTECODE', None)
+        p=subprocess.run([sys.executable,'-I','-c',code,str(entry)],cwd=self.cwd,env=env,
                          text=True,capture_output=True,timeout=30)
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertIn('camera-from-installed-copy',p.stdout)
+        self.assertFalse(list(prefix.rglob('__pycache__')))
 
     def test_hardware_protocol_with_fake_driver(self):
         from rpi_still.rpi_still_deps import roi_camera as rc
@@ -816,13 +829,21 @@ assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
                 runs = gui.command_rows(compact, width)
                 self.assertEqual([run.text for _, spans in runs for run in spans if run.key],
                                  [key for key, _ in compact])
-                for style, spans in (*runs, *gui.help_rows(width)):
+                column_width, columns = gui.help_columns(width)
+                self.assertEqual([run.text for col in columns for style, spans in col if style == 'command'
+                                  for run in spans if run.key],
+                                 [key for _, group in gui.KEY_GUIDE for key, _ in group])
+                for style, spans, limit in (
+                    *((style, spans, width) for style, spans in runs),
+                    *((style, spans, column_width) for col in columns for style, spans in col),
+                ):
                     previous_right = gui.MARGIN
                     for run in spans:
                         if style in gui.COMMAND_STYLES:
                             if run.key and run.x > gui.MARGIN:
                                 self.assertGreaterEqual(run.x-previous_right, shortcuts.SHORTCUT_GAP)
-                            extent = shortcuts.shortcut_width(run.text, run.key)
+                            measure = gui.guide_width if style == 'command' else shortcuts.shortcut_width
+                            extent = measure(run.text, run.key)
                             alpha, left, _ = shortcuts._shortcut_mask(run.text, run.key)
                             self.assertTrue(alpha.any())
                             self.assertLessEqual(left + alpha.shape[1], extent)
@@ -830,18 +851,18 @@ assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
                             extent = gui.text_width(run.text, style)
                         self.assertGreaterEqual(run.x, previous_right)
                         previous_right = run.x + extent
-                        self.assertLessEqual(previous_right, width - gui.MARGIN)
+                        self.assertLessEqual(previous_right, limit - gui.MARGIN)
                 self.assertTrue(all(not run.key for _, spans in runs for run in spans
                                     if run.text in {action for _, action in compact}))
-        layout = gui.help_rows(960)
+        gui.help_panel.cache_clear()
         gui.static_panel.cache_clear()
         with patch.object(cv2, 'putText', wraps=cv2.putText) as draw:
-            first = gui.static_panel(960, layout)
+            first = gui.help_panel(960, 500, 0)
             calls = draw.call_count
             self.assertGreater(calls, 0)
             self.assertTrue({'Space / Enter', 'Pause / resume'}.isdisjoint(
                 call.args[1] for call in draw.call_args_list))
-            self.assertIs(gui.static_panel(960, layout), first)
+            self.assertIs(gui.help_panel(960, 500, 0), first)
             self.assertEqual(draw.call_count, calls)
             self.assertFalse(first.flags.writeable)
         self.assertEqual(shortcuts._shortcut_font(True).getname(), ('Inter', 'SemiBold'))
@@ -853,6 +874,50 @@ assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
         for start, end, ink in ((pair[0].x, pair[1].x, (232, 232, 232)),
                                 (pair[1].x, 320, (184, 184, 184))):
             self.assertTrue(np.all(row[:, start:end] == ink, axis=2).any())
+
+    def test_full_hd_layout_uses_image_edges_and_fits_all_help(self):
+        from imgcheck import gui
+        viewport = (1896, 1008)
+        for size in ((4056, 3040), (4608, 2592), (3040, 4056), (2592, 4608)):
+            for kind in ('', 'help'):
+                with self.subTest(size=size, kind=kind):
+                    layout = gui.window_layout(size, (960, 620), viewport, kind)
+                    width, height = layout.image
+                    self.assertEqual(width, layout.footer_width)
+                    self.assertLessEqual(abs(width - size[0] * height / size[1]), 1)
+                    base, keys = gui.status_rows('LIVE', dict(model='imx477', num=1), 'fast', 30, '', '')
+                    img = np.full((height, width, 3), 123, np.uint8)
+                    canvas = gui.with_panels(img, layout, base, keys, [], 0)
+                    np.testing.assert_array_equal(canvas[:height, :width], img)
+                    self.assertFalse((canvas[:height] == 0).all(axis=2).any())
+                    self.assertLessEqual(canvas.shape[1], viewport[0])
+                    self.assertLessEqual(canvas.shape[0], viewport[1])
+                    if kind:
+                        columns = gui.help_columns(layout.side_width or width)[1]
+                        self.assertLessEqual(max(map(gui.rows_height, columns)) + 4, layout.extra_height)
+                    long_status = [*base[:2], ('A different status message ' * 60, 'notice')]
+                    updated = gui.with_panels(img, layout, long_status, keys, [], 0)
+                    self.assertEqual(updated.shape, canvas.shape)
+
+    def test_qt_platform_uses_matching_plugins_and_preserves_override(self):
+        from imgcheck import gui_platform
+        bundle = self.cwd / 'cv2'
+        platforms = bundle / 'qt/plugins/platforms'
+        platforms.mkdir(parents=True)
+        (platforms / 'libqxcb.so').touch()
+        with (patch.object(gui_platform.sys, 'platform', 'linux'),
+              patch.object(cv2, '__file__', str(bundle / '__init__.py')),
+              patch.object(cv2, 'getBuildInformation', return_value='  GUI: QT5\n'),
+              patch.dict(os.environ, {'DISPLAY': ':0', 'WAYLAND_DISPLAY': 'wayland-0'}, clear=True)):
+            self.assertEqual(gui_platform.qt_platform(), 'xcb')
+            os.environ.pop('QT_QPA_PLATFORM')
+            (platforms / 'libqwayland-generic.so').touch()
+            self.assertEqual(gui_platform.qt_platform(), 'wayland;xcb')
+            os.environ['QT_QPA_PLATFORM'] = 'wayland-egl'
+            self.assertEqual(gui_platform.qt_platform(), 'wayland-egl')
+            os.environ.pop('QT_QPA_PLATFORM')
+            os.environ.pop('DISPLAY')
+            self.assertIsNone(gui_platform.qt_platform())
 
     def test_cli_defaults_aliases_limits_and_conflicts(self):
         defaults=app.arguments([])

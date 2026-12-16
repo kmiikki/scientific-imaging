@@ -1,5 +1,19 @@
 # Scientific Imaging changelog
 
+## 1.2.5
+
+- Cam-imgcheck 0.3.2 fits the status and help panels to the camera image in
+  landscape and portrait views. The grouped help fits on a Full HD desktop.
+- The ROI outline follows the pointer in LIVE and PAUSED. Releasing the
+  button commits the selection in native main coordinates.
+- Cam-imgcheck uses native Qt Wayland when the matching plugins are
+  available and selects XWayland for Qt builds with only XCB. Explicit
+  platform settings take precedence.
+- Linux and Windows installation and update summaries show application
+  versions, payload-only changes, counts and actionable diagnostics.
+  Verbose output includes unchanged applications and payload identifiers.
+- `spi-docs` installs the refreshed 1.2.5 offline guides.
+
 ## 1.2.4
 
 - The `spi` main menu arranges complete actions in columns sized for the

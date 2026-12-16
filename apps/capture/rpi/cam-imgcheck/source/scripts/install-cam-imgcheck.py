@@ -16,7 +16,7 @@ SHARED = Path('shared/usb-tools/camera_tests_10')
 
 def runtime_files():
     yield RPI/'cam-imgcheck.py', Path('cam-imgcheck.py')
-    for name in ('__init__.py','regions.py','review.py','gui.py','photometry.py','sharpness_history.py'):
+    for name in ('__init__.py','regions.py','review.py','gui.py','gui_platform.py','photometry.py','sharpness_history.py'):
         yield RPI/'imgcheck'/name, Path('imgcheck')/name
     for name in ('__init__.py','rpi_still_backend.py','rpi_still_deps.py'):
         yield RPI/'rpi_still'/name, Path('rpi_still')/name

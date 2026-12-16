@@ -38,26 +38,56 @@ class Lifecycle(unittest.TestCase):
     def install(self):
         self.call("install", requested=[self.app])
 
+    def test_update_app_versions_and_blocked_transaction_summary(self):
+        self.install()
+        catalog = self.source / spi.MANAGEMENT[0]
+        original = catalog.read_text()
+        rows = json.loads(original)
+        next(row for row in rows if row["name"] == self.app)["version"] = "9.0.0"
+        catalog.write_text(json.dumps(rows))
+        plan = self.call("update", dry=True)
+        self.assertRegex(plan, rf"{self.app}\s+{self.catalog[self.app]['version']}\s+9\.0\.0\s+Upgrade")
+        installed = self.root / "runtime" / spi.RECEIPT
+        before = installed.read_bytes()
+
+        def unavailable(_):
+            raise ValueError("missing dependency")
+
+        with (contextlib.redirect_stdout(io.StringIO()) as terminal,
+              self.assertRaisesRegex(ValueError, "missing dependency")):
+            spi.perform("update", self.root, self.source, probe=unavailable)
+        self.assertEqual(installed.read_bytes(), before)
+        self.assertIn("Blocked: 1", terminal.getvalue())
+        self.assertIn("Errors: 1", terminal.getvalue())
+        self.assertIn("Updated: 1", self.call("update"))
+        catalog.write_text(original)
+        self.assertIn("Downgrade", self.call("update", dry=True))
+
     def test_lifecycle_changed_payload_and_ownership(self):
-        self.assertIn("PLAN", self.call("plan", requested=[self.app]))
+        self.assertIn("Install Plan", self.call("plan", requested=[self.app]))
         self.assertFalse(self.root.exists())
         self.install()
         data = self.root / "custom camera.json"
         data.write_text("user data")
-        self.assertIn("KEEP", self.call("install"))
+        repeated = self.call("install")
+        self.assertIn("Unchanged: 1", repeated)
+        self.assertNotIn(self.app, repeated)
         self.assertIn("installed", self.call("list"))
         self.assertIn("PASS", self.call("diagnose"))
-        self.assertIn("INSTALLED", self.call("reinstall"))
+        self.assertIn("Reinstalled: 1", self.call("reinstall"))
         obsolete = "shared/usb-tools/camera_tests_10/obsolete_helper.py"
         (self.source / obsolete).write_text("# old support")
-        self.call("update")
+        self.assertIn("Payload update", self.call("update"))
         self.assertTrue((self.root / "runtime" / obsolete).exists())
         (self.source / obsolete).unlink()
         (self.source / self.rel).write_text("print('new')\n")
         self.call("update")
         self.assertEqual(self.file.read_text(), "print('new')\n")
         self.assertFalse((self.root / "runtime" / obsolete).exists())
-        self.assertIn("KEEP", self.call("update"))
+        self.assertIn("Unchanged: 1", self.call("update"))
+        verbose = self.call("update", verbose=True, dry=True)
+        self.assertIn(f"KEEP {self.app}", verbose)
+        self.assertIn("Target payload SHA-256:", verbose)
         self.assertEqual(set(p.name for p in self.root.iterdir()), {"runtime", data.name})
         self.call("remove", dry=True)
         self.assertTrue(self.file.is_file())
@@ -122,7 +152,7 @@ class Lifecycle(unittest.TestCase):
         self.file.unlink()
         with self.assertRaises(ValueError):
             self.call("diagnose")
-        self.call("reinstall")
+        self.assertIn("Repaired: 1", self.call("reinstall"))
         initial = self.file.read_bytes()
         for file in [self.file, self.file.parent / "my-config.json"]:
             file.write_text("owned by user")

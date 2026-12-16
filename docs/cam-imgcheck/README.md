@@ -1,4 +1,4 @@
-# Cam-imgcheck v0.3.1
+# Cam-imgcheck v0.3.2
 
 Check Raspberry Pi CSI camera exposure settings and still-image brightness.
 The launcher is under `apps/capture/rpi/cam-imgcheck/`; its `source/` subdirectory
@@ -27,7 +27,17 @@ startup EXP/AG/WB. Select an area with `--roi-file FILE` or `--roi-px X,Y,W,H`.
 verified still. The in-window guide opens with ?. Use Tab when the guide or
 measurements span multiple pages. The compact bar and grouped guide use 16 px
 Inter Semibold key labels (`#E8E8E8`) and Inter Regular action text (`#B8B8B8`).
-T displays measurements and Q/Esc exits.
+T displays measurements and Q/Esc exits. Expanded help keeps related controls
+together in aligned columns and uses the space below or next to the preview
+according to the image shape and available desktop area.
+
+The camera image and its overlays use the configured view's aspect ratio in
+every rotation. `--display-width` and `--display-height` limit the on-screen
+image. Camera stream sizes and the measurement and capture pixels are
+independent of these display limits. Start a manual ROI inside the image
+and drag in any direction in LIVE or PAUSED. The yellow outline follows the
+pointer and stops at the image edge. Release to apply the ROI and update its
+analysis.
 
 ![LIVE FAST and the compact shortcut bar using synthetic camera pixels](live-fast.png)
 
@@ -67,6 +77,12 @@ does not declare universal minimum package versions. The current
 `--app cam-imgcheck`; `scripts/install-rpi-python.sh` does not install it.
 The bundled `source/scripts/install-cam-imgcheck.py --prefix PREFIX` is its older,
 separate application-specific installation method, not a replacement lifecycle.
+
+With Qt HighGUI on a Wayland desktop that also provides XWayland, the
+application selects native Wayland when its Qt supplies the platform plugin.
+When the matching Qt only supplies XCB, it opens through XWayland. A caller's
+`QT_QPA_PLATFORM` takes precedence. For example, run
+`QT_QPA_PLATFORM=xcb cam-imgcheck --camera 0` to select XCB for one launch.
 
 An absolute launcher path works from another working directory. `rpicam.json`,
 ROI lookup and relative outputs remain working-directory based. `roi.json` lookup

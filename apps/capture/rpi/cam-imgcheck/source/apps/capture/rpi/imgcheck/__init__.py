@@ -1,3 +1,3 @@
 """Scientific Imaging still review and photometry."""
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 ISP_NAMES = ("Brightness","Contrast","Saturation","Sharpness","ExposureValue","Aperture")

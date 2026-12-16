@@ -3,6 +3,7 @@ import argparse
 import codecs
 import fcntl
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from functools import cache
 import hashlib
 import importlib.util
@@ -34,6 +35,9 @@ spec.loader.exec_module(launcher)
 spec = importlib.util.spec_from_file_location('spi_desktop', HERE/'spi_desktop.py')
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)
+spec = importlib.util.spec_from_file_location('spi_output', HERE/'spi_output.py')
+output = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(output)
 MANAGER = launcher.MANAGER
 SUITE_VERSION = launcher.VERSION
 INSTALLER_VERSION = launcher.VERSION
@@ -74,6 +78,7 @@ FILES = {'.py', '.json', '.csv', '.txt', '.png', '.xml', '.ini'}
 ERRORS = (ValueError, OSError, subprocess.SubprocessError)
 IMGCHECK_ROOT = Path('apps/capture/rpi/cam-imgcheck')
 STANDALONE = frozenset({'spi', 'spi-docs'})
+ACTIVE_PROGRESS = ContextVar('installer_progress', default=None)
 
 
 class MissingDependency(ValueError):
@@ -156,8 +161,14 @@ def source_files():
                     yield path
 
 
-def progress(message):
-    print(message, file=sys.stderr, flush=True)
+def progress(message, *, verbose_only=False):
+    reporter = ACTIVE_PROGRESS.get()
+    if verbose_only and (reporter is None or not reporter.verbose):
+        return
+    if reporter is None:
+        print(message, file=sys.stderr, flush=True)
+    else:
+        reporter.message(message)
 
 
 class OperationWork:
@@ -169,6 +180,7 @@ class OperationWork:
         self.imports = {}
         self.verified_files = {}
         self.shared = {}
+        self.version = {}
 
     def scratch(self):
         if self.directory is None:
@@ -178,7 +190,7 @@ class OperationWork:
 
     def source(self):
         if self.files is None:
-            progress('Checking source files.')
+            progress('Checking source files.', verbose_only=True)
             self.files = snapshot_payload(self.scratch()/'payload')
         return self.scratch(), self.files
 
@@ -262,27 +274,31 @@ def trust(path):
         raise ValueError(str(exc)) from exc
 
 
-def owned(target, name):
+def owned(target, name, *, record=False):
     path = statefile(target,name)
     if not path.exists() and not path.is_symlink():
         return None
     trust(path.parent)
-    profile = launcher.read_record(target, path, name, object_pairs_hook=payload.unique)
+    data = launcher.read_record(target, path, name, object_pairs_hook=payload.unique, whole=True)
+    profile = data['profile']
     if profile.get('kind') == 'native':
         validate_native_profile(profile)
     else:
         payload.validate_profile(profile)
-    return profile
+    return data if record else profile
 
 
-def save(target, profile):
+def save(target, profile, *, application_version=None):
     directory = statefile(target,profile['name']).parent
     directory.mkdir(mode=0o755,exist_ok=True)
     trust(directory)
     with tempfile.NamedTemporaryFile(mode='w',dir=directory,delete=False) as f:
         tmp = Path(f.name)
         try:
-            json.dump(dict(manager=MANAGER,target=str(target),profile=profile),f)
+            data = dict(manager=MANAGER, target=str(target), profile=profile)
+            if application_version:
+                data['application_version'] = application_version
+            json.dump(data, f)
             f.flush()
             os.fsync(f.fileno())
             tmp.chmod(0o644)
@@ -339,7 +355,7 @@ def pkg_config(option, name, env=None):
 
 
 def preview_checks():
-    progress('Checking Meson, Ninja, compiler and native development libraries.')
+    progress('Checking Meson, Ninja, compiler and native development libraries.', verbose_only=True)
     checks = tool_checks(PREVIEW_TOOLS, os.environ)
     if shutil.which('meson'):
         version = subprocess.check_output(['meson', '--version'], text=True, timeout=15).strip()
@@ -488,11 +504,13 @@ def engine(profile, source, target, action, work):
             env['SCI_APP_IMPORT_REPORT_FD'] = str(fd)
             fds = (fd,)
         result = subprocess.run(args, capture_output=True, text=True, env=env, pass_fds=fds)
-    if result.stderr:
-        progress(result.stderr.rstrip())
-    for line in result.stdout.splitlines():
-        if re.search(r'\bwarning\b', line, re.IGNORECASE):
-            progress(line)
+    if not result.returncode:
+        warnings = (line for line in result.stdout.splitlines() if re.search(r'\bwarning\b', line, re.IGNORECASE))
+        for line in dict.fromkeys((*result.stderr.splitlines(), *warnings)):
+            if line:
+                progress(line)
+    else:
+        progress((result.stderr or result.stdout).rstrip(), verbose_only=True)
     if result.returncode:
         raise ValueError((result.stderr or result.stdout).strip()[-16000:] or f'payload engine exited {result.returncode}')
 
@@ -700,6 +718,7 @@ def parse_args():
     parser.add_argument('--plan', '--dry-run', action='store_true')
     parser.add_argument('--json', action='store_true', help='emit schema 1 catalog or plan')
     parser.add_argument('--verbose', action='store_true', help='show per-application progress and details')
+    parser.add_argument('--debug', action='store_true', help='show verbose output and complete component diagnostics')
     preview = parser.add_mutually_exclusive_group()
     preview.add_argument('--with-cam-preview', action='store_true', help='include the optional native Pi preview with --all or --category camera')
     preview.add_argument('--no-cam-preview', action='store_true', help='omit the native Pi preview during installation')
@@ -710,6 +729,7 @@ def parse_args():
     parser.add_argument('--remove-build-deps', action='store_true', help='separate cleanup of attributed native build packages')
     parser.add_argument('--approve-remove-build-deps', action='store_true', help='explicitly approve the reviewed build package removal')
     args = parser.parse_args()
+    args.verbose |= args.debug
     if args.approve_remove_build_deps and not args.remove_build_deps:
         parser.error('--approve-remove-build-deps requires --remove-build-deps')
     if args.remove_build_deps and (args.action != 'remove' or args.all or args.category or args.app or args.approve_all):
@@ -754,7 +774,7 @@ def dependencies(entry, exe, environment, cache, *, build=True, reason='', opera
             remaining = tuple(name for name in modules if name not in known)
             if exe not in known or remaining:
                 scope = ', '.join(remaining) if remaining else 'interpreter'
-                progress(f'Checking {environment} Python ({scope}).')
+                progress(f'Checking {environment} Python ({scope}).', verbose_only=True)
                 parent = operation.scratch() if operation else work_directory()
                 with tempfile.TemporaryDirectory(prefix='sci-probe-', dir=parent) as temp:
                     result = payload.python_checks(environment, exe, remaining, Path(temp))
@@ -817,7 +837,104 @@ def elapsed(seconds):
     return f'{hours:02}:{minutes:02}:{milliseconds // 1000:02}.{milliseconds % 1000:03}'
 
 
+def application_version(record, entry=None):
+    if not record:
+        return None
+    old = record['profile']
+    if version := record.get('application_version') or old.get('application_version'):
+        return version
+    if old['name'] in STANDALONE or old['name'] == 'cam-imgcheck':
+        return (old.get('version_output') or '').rpartition(' ')[2] or None
+    # Older generic receipts store only hashes. Match the catalog entry to
+    # the installed entry point without executing older applications.
+    if entry and entry.get('version') and entry.get('path') == old.get('entry'):
+        try:
+            data = payload.contents(ROOT, payload.relative(entry['path']))
+            body = data.partition(b'\n')[2]
+            if hashlib.sha256(b'#!/usr/bin/env python3\n' + body).hexdigest() == old['files'][old['entry']]:
+                return entry['version']
+        except ERRORS:
+            pass
+    return None
+
+
+def installed_suite(target):
+    for name in ('spi', 'spi-docs'):
+        try:
+            if record := owned(target, name, record=True):
+                return output.version_label(application_version(record))
+        except ERRORS:
+            return 'Unknown'
+    return 'Unknown' if owned_names(target) else '-'
+
+
+def lifecycle_row(report, row):
+    status = row['status']
+    info = report['_versions'].get(row['name'], {})
+    installed = output.version_label(info.get('before'), present=info.get('present', False))
+    target = output.version_label(info.get('target'))
+    result = {
+        'KEEP': 'Keep', 'REPAIRED': 'Repair', 'REMOVED': 'Remove',
+        'FAIL': 'Error', 'MISSING DEPENDENCY': 'Error', 'REBUILD REQUIRED': 'Error',
+        'UNSUPPORTED': 'Error' if row.get('requested') else 'Skipped', 'SKIPPED': 'Skipped',
+    }.get(status)
+    if result is None:
+        result = info.get('operation') or (
+            output.version_action(info.get('before'), info.get('target')) if info.get('present') else 'Install')
+    if result == 'Remove':
+        target = '-'
+    if result == 'Keep' or (not report['plan'] and result in ('Error', 'Skipped')):
+        target = info.get('current', installed)
+    messages = [row['reason']] if row.get('reason') else []
+    if packages := row.get('system_packages'):
+        if packages.get('index_refresh_required'):
+            messages.append('APT index refresh required for ' + ', '.join(packages['requested']))
+        elif packages['install']:
+            messages.append('System packages to add: ' + ', '.join(packages['install']))
+    for check in row.get('dependencies', ()):
+        if check['status'] != 'available':
+            message = f"{check['status']}: {check['kind']} {check['name']}"
+            if check['optional']:
+                message += ' (optional)'
+            if check['detail']:
+                message += ': ' + check['detail']
+            messages.append(message)
+    details = []
+    if 'command' in row:
+        details.append(f"Interpreter: {row['interpreter'] or row['environment']}")
+        details.append(f"Command: {row['command']}")
+    if old := info.get('old_payload'):
+        details.append(f'Installed payload: {old}')
+        details.append(f"Installed runtime: {report['target']}/lib/{row['name']}-{old}")
+    if candidate := info.get('target_payload'):
+        details.append(f'Target payload: {candidate}')
+        details.append(f"Target runtime: {report['target']}/lib/{row['name']}-{candidate}")
+    if row.get('limitations'):
+        details.append(row['limitations'])
+    if row.get('native_build'):
+        details.append('Native build: ' + ', '.join(row['native_build']['tools']))
+    return dict(name=row['name'], before=installed, after=target, action=result,
+                warnings=messages, details=details)
+
+
 def display(report, *, verbose=False):
+    if report['action'] in ('install', 'update'):
+        rows = [lifecycle_row(report, row) for row in report['applications']
+                if row['selected'] or row.get('requested')]
+        output.lifecycle_summary(report['action'], report['_suite_before'], report['_suite_after'], rows,
+                                 plan=report['plan'], verbose=verbose, source=report['suite_version'])
+        if verbose:
+            print(f"Platform: {report['platform_label']} | Target: {report['target']}")
+            for row in report['applications']:
+                if not row['selected'] and not row.get('requested'):
+                    print(f"{row['status']} {row['name']} | {row.get('reason', '')}")
+        if report['known_payload_bytes'] is not None:
+            print(f"Selected Python payloads: approximately {report['known_payload_bytes']/1024**2:.1f} MiB before filesystem overhead and native binaries")
+        if report['native_build_failures']:
+            print(f"Native build failures: {report['native_build_failures']}")
+        print('Result: ' + report['result'])
+        print('Elapsed time: ' + elapsed(report['elapsed_seconds']))
+        return
     operation = f"{report['action'].capitalize()} plan" if report['plan'] else report['action'].capitalize()
     detailed = verbose or report['action'] == 'diagnose' or report['plan']
     print(f"\n{operation} | {report['platform_label']} | {report['target']}")
@@ -864,14 +981,21 @@ def display(report, *, verbose=False):
 
 def run(a, entries, platform, *, plan):
     started = time.monotonic()
-    with ExitStack() as resources:
-        report, result = run_selection(a, entries, platform, plan, OperationWork(resources))
+    reporter = output.Progress(verbose=getattr(a, 'verbose', False), json_output=getattr(a, 'json', False))
+    token = ACTIVE_PROGRESS.set(reporter)
+    try:
+        with ExitStack() as resources:
+            report, result = run_selection(a, entries, platform, plan, OperationWork(resources))
+    finally:
+        reporter.clear()
+        ACTIVE_PROGRESS.reset(token)
     report['elapsed_seconds'] = time.monotonic() - started
     return report, result
 
 
 def run_selection(a, entries, platform, plan, operation):
     a.plan = plan
+    reporter = ACTIVE_PROGRESS.get()
     progress(f'Preparing {a.action} plan.' if plan else f'Checking selected applications for {a.action}.')
     names, excluded = selection(a, entries, platform)
     managed = owned_names(a.target)
@@ -887,6 +1011,8 @@ def run_selection(a, entries, platform, plan, operation):
                   platform_label=PLATFORMS[platform], target=str(a.target), scope=scope,
                   catalog_count=len(entries), selected_count=len(names), applications=[],
                   managed_at_start=managed, known_payload_bytes=None)
+    if a.action in ('install', 'update'):
+        report.update(_versions={}, _suite_before=installed_suite(a.target))
     sizes = None
     if plan and a.action == 'install' and not a.repair:
         try:
@@ -913,24 +1039,29 @@ def run_selection(a, entries, platform, plan, operation):
     report['known_payload_bytes'] = sizes
     rows = report['applications']
     cache = {}
-    last_progress = time.monotonic()
     for index, name in enumerate(names,1):
-        if getattr(a,'verbose',False):
-            progress(f'[{index}/{len(names)}] {name}')
-        elif index > 1 and time.monotonic() - last_progress >= 2:
-            progress(f'Processed {index - 1} of {len(names)} applications.')
-            last_progress = time.monotonic()
+        if reporter:
+            reporter.update(f'[{index}/{len(names)}] {name}')
         row = dict(name=name, selected=True)
         rows.append(row)
+        version = {}
+        operation.version = version
+        if '_versions' in report:
+            report['_versions'][name] = version
         try:
-            old = owned(a.target,name)
             entry = entries.get(name)
+            version['target'] = entry.get('version') if entry else None
+            record = owned(a.target, name, record=True)
+            old = record['profile'] if record else None
+            version.update(before=application_version(record, entry), present=bool(old),
+                           old_payload=old['version'] if old else None)
             if (a.action == 'update' or getattr(a,'rebuild',False)) and not old and name not in additions:
                 raise ValueError('no managed installation; use install to select a new application')
             if old and name in RETIRED_COMMANDS and a.action in ("install", "update"):
                 removal = argparse.Namespace(**{**vars(a), "action": "remove"})
                 status = python_component(removal, name, {}, platform, None, operation=operation)
                 row.update(status=status, reason="retired command; remove managed installation")
+                version['operation'] = 'Remove'
                 continue
             if not entry and old:
                 entry = platform_entry(old)
@@ -960,7 +1091,9 @@ def run_selection(a, entries, platform, plan, operation):
                     raise ValueError('unowned preview binary exists; it will not be replaced')
                 if not old or getattr(a, 'rebuild', False):
                     native_capacity()
-                progress('Checking installed system packages for cam-preview.')
+                if reporter:
+                    reporter.clear()
+                progress('Checking installed system packages for cam-preview.', verbose_only=True)
                 system_packages = preview_deps.ensure(plan=plan)
                 row['system_packages'] = system_packages
                 if plan and (system_packages['install'] or system_packages.get('index_refresh_required')):
@@ -983,8 +1116,9 @@ def run_selection(a, entries, platform, plan, operation):
                 python_component(a,name,{name:entry},platform,root,verify_runtime=False,operation=operation)
                 raise dependency_error(missing)
             if entry.get('native'):
-                result = native_component(a, platform)
+                result = native_component(a, platform, version=version)
             elif a.repair:
+                version.update(operation='Repair', target=version['before'], target_payload=version['old_payload'])
                 result = repair_link(a.target, old, plan)
             else:
                 result = python_component(a,name,{name:entry},platform,root,operation=operation)
@@ -994,8 +1128,10 @@ def run_selection(a, entries, platform, plan, operation):
             if result == 'SKIPPED':
                 row['reason'] = 'verified existing installation outside the ownership registry'
             if result in ('INSTALLED','UPDATED'):
-                if current := owned(a.target,name):
+                if current_record := owned(a.target, name, record=True):
+                    current = current_record['profile']
                     row.update(managed=True,installed_version=current['version'])
+                    version['target'] = application_version(current_record, entry)
                     if name == 'cam-preview' and current.get('application_version'):
                         row['installed_application_version'] = current['application_version']
                     operation.remember_files(a.target,current)
@@ -1011,6 +1147,15 @@ def run_selection(a, entries, platform, plan, operation):
                 status = 'REBUILD REQUIRED'
             row.update(status=status,
                        reason=reason.splitlines()[0] if reason else type(exc).__name__)
+            if not plan and a.action in ('install', 'update'):
+                try:
+                    current_record = owned(a.target, name, record=True)
+                    version['current'] = output.version_label(application_version(current_record, entry),
+                                                              present=bool(current_record))
+                except ERRORS:
+                    pass
+            if getattr(a, 'debug', False) and '\n' in reason:
+                progress(reason)
             row['native_build_failure'] = any(label in reason for label in
                 ('Meson/Ninja build failed','USB Full native/build.sh failed'))
             if name == 'cam-preview' and not plan and a.action in ('install','update') and not a.repair:
@@ -1023,6 +1168,8 @@ def run_selection(a, entries, platform, plan, operation):
     successes = sum(row['status'] not in ('FAIL','REBUILD REQUIRED','MISSING DEPENDENCY','UNSUPPORTED','SKIPPED') for row in rows)
     result = 0 if not failures else 2 if successes else 1
     report['result'] = ('SUCCESS','FAILED','PARTIAL')[result]
+    if '_suite_before' in report:
+        report['_suite_after'] = SUITE_VERSION if plan else installed_suite(a.target)
     return report, result
 
 
@@ -1100,7 +1247,7 @@ def main():
         report, result = run(a,entries,platform,plan=plan)
     report['elapsed_seconds'] = time.monotonic() - started
     if a.json:
-        print(json.dumps(report, indent=2))
+        print(json.dumps({key: value for key, value in report.items() if not key.startswith('_')}, indent=2))
     else:
         display(report,verbose=a.verbose)
     return result
@@ -1181,10 +1328,14 @@ def python_component(a, name, entries, platform, root, *, verify_runtime=True, o
         if name == 'vrecorder-usb.py' and a.plan:
             if old:
                 check_python(a.target,old,work,operation)
+                if operation:
+                    operation.version['operation'] = 'Check at apply'
             return 'READY'
         new, source = (build(name, entries[name], platform, root, work, operation=operation)
                        if operation is not None else build(name, entries[name], platform, root, work))
         payload.validate_profile(new)
+        if operation:
+            operation.version['target_payload'] = new['version']
         if old is not None:
             if old == new:
                 check_python(a.target,old,work,operation,checks=True)
@@ -1209,8 +1360,7 @@ def python_component(a, name, entries, platform, root, *, verify_runtime=True, o
             operation.import_report(new, work)
             if name != 'cam-imgcheck':
                 operation.shared_manifest(new,work,a.target)
-        if getattr(a,'verbose',False) or getattr(a,'app',[]):
-            progress(f'Deploying {name}.')
+        progress(f'Deploying {name}.', verbose_only=True)
         backup = work/'rollback'
         backup.mkdir()
         if old:
@@ -1222,7 +1372,7 @@ def python_component(a, name, entries, platform, root, *, verify_runtime=True, o
             engine(old,ROOT,a.target,'remove',work)
         try:
             engine(new,source,a.target,'install',work)
-            save(a.target,new)
+            save(a.target, new, application_version=entries[name].get('version'))
         except BaseException:
             if (a.target/new['category']/name).is_symlink():
                 engine(new,source,a.target,'remove',work)
@@ -1616,7 +1766,7 @@ def native_stage(source, build, stage):
             for f in stage.rglob('*') if f.is_file()}
 
 
-def native_component(a, platform):
+def native_component(a, platform, *, version=None):
     if platform != 'rpi':
         raise ValueError('cam-preview requires Raspberry Pi')
     mutate = not a.plan and a.action != 'diagnose'
@@ -1658,6 +1808,10 @@ def native_component(a, platform):
         return 'REMOVED'
     source, build_id = native_build(a.target)
     force = getattr(a, 'rebuild', False)
+    if version is None:
+        version = {}
+    if force:
+        version['operation'] = 'Rebuild'
     if old:
         runtime = native_tree(a.target, old)
         same = old.get('build_id', old['version']) == build_id
@@ -1667,6 +1821,7 @@ def native_component(a, platform):
             except NativeRebuildRequired:
                 if a.action != 'update':
                     raise
+                version['operation'] = 'Repair'
             else:
                 if mutate:
                     failure.unlink(missing_ok=True)
@@ -1675,8 +1830,9 @@ def native_component(a, platform):
             raise ValueError('different native release installed; use update')
     native_capacity()
     # A forced rebuild needs its own final plugin path while the old release runs.
-    version = build_id+'.r' if old and old['version'] == build_id else build_id
-    final = a.target/'lib'/('cam-preview-'+version)
+    payload_id = build_id+'.r' if old and old['version'] == build_id else build_id
+    version['target_payload'] = payload_id
+    final = a.target/'lib'/('cam-preview-'+payload_id)
     if os.path.lexists(final):
         raise ValueError('native release path already exists: '+str(final))
     if a.plan:
@@ -1693,7 +1849,7 @@ def native_component(a, platform):
             candidate = stage/'runtime'
             files = native_stage(source, build, candidate)
             profile = dict(kind='native', name='cam-preview', category='bin-rpi',
-                           version=version, build_id=build_id, files=files,
+                           version=payload_id, build_id=build_id, files=files,
                            application_version=catalog()['cam-preview']['version'])
             profile['libcamera_abi'] = native_smoke(candidate)
             link = stage/'command'
