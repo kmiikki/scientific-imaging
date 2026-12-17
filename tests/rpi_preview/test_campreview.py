@@ -266,12 +266,29 @@ class Tests(unittest.TestCase):
         cap,fake=self.cap(exposure_ms=20,gain=2)
         self.assertEqual(fake.controls['ExposureTime'],20000)
         self.assertEqual(fake.controls['AnalogueGain'],2)
-        cap.apply('exposure',(1000,2))
+        cap.apply('exposure', (1000,))
         self.assertGreaterEqual(fake.controls['FrameDurationLimits'][1],1_000_000)
-        with self.assertRaises(RuntimeError):cap.apply('exposure',(2500,2))
-        with self.assertRaises(RuntimeError):cap.apply('exposure',(20,9))
-        cap.apply('exposure',(None,None))
+        with self.assertRaises(RuntimeError):cap.apply('exposure', (2500,))
+        with self.assertRaises(RuntimeError):cap.apply('gain', (9,))
+        cap.apply('exposure', (None,))
         self.assertTrue(fake.controls['AeEnable']);self.assertEqual(fake.controls['AnalogueGain'],0.)
+    def test_independent_auto_and_manual_modes(self):
+        cap, fake = self.cap(exposure_ms=20, gain=2)
+        cap.controls.update(ExposureTimeMode=(0, 1, 0), AnalogueGainMode=(0, 1, 0))
+        cap.apply('exposure', (None,))
+        self.assertEqual(fake.controls['ExposureTimeMode'], 0)
+        self.assertEqual(fake.controls['AnalogueGainMode'], 1)
+        self.assertEqual(fake.controls['AnalogueGain'], 2.)
+        cap.apply('gain', (None,))
+        cap.apply('exposure', (25.,))
+        self.assertEqual(fake.controls['ExposureTimeMode'], 1)
+        self.assertEqual(fake.controls['ExposureTime'], 25000)
+        self.assertEqual(fake.controls['AnalogueGainMode'], 0)
+        self.assertIsNone(cap.expected_gain)
+        cap.apply('gain', (1.5,))
+        self.assertEqual(fake.controls['ExposureTime'], 25000)
+        self.assertEqual(fake.controls['AnalogueGain'], 1.5)
+
     def test_strict_long_exposure_refused(self):
         cap,fake=self.cap();cap.strict=True
         with self.assertRaises(ValueError):cap.set_exposure(100)
@@ -391,8 +408,12 @@ class Tests(unittest.TestCase):
         self.assertEqual(command[0],'focus');self.assertAlmostEqual(command[1][1]['lens_position'],1/.075)
         answers=iter(['value','0'])
         self.assertEqual(m.menu_command('a',cap.controls,True,None,lambda _:next(answers)),('focus',('value',0.)))
-        answers=iter(['manual','20','2'])
-        self.assertEqual(m.menu_command('e',cap.controls,False,None,lambda _:next(answers)),('exposure',(20.,2.)))
+        requested = {'ExposureTime': {'value': 20000}, 'AnalogueGain': {'value': 2.0}}
+        self.assertEqual(m.menu_command('e', cap.controls, False, None, lambda _: '', requested=requested),
+                         ('exposure', (20.,)))
+        self.assertEqual(m.menu_command('b', cap.controls, False, None, lambda _: '', requested=requested),
+                         ('gain', (2.,)))
+        self.assertIsNone(m.menu_command('b', cap.controls, False, None, lambda _: 'cancel'))
         answers=iter(['manual','1.5','2.5'])
         self.assertEqual(m.menu_command('w',cap.controls,False,None,lambda _:next(answers)),('wb',(False,1.5,2.5)))
     def test_async_command_failure_nonfatal(self):

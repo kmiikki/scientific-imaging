@@ -78,7 +78,7 @@ format/quality/Artist/metadata and then AF if supported. A/W also work without -
 | T / F | Text overlay / fullscreen |
 | G / I | Grayscale / inverse |
 | + / − | About 1/3 EV within camera bounds |
-| . / 0 | Manual 20 ms if supported / AE |
+| . (dot) / 0 | Manual 20 ms if supported / automatic exposure |
 | A / W | Supported-camera AF / WB terminal menu |
 
 PAUSED shows the source dimensions of the held view. Saving it preserves the
@@ -263,3 +263,12 @@ Acceptance order:
 
 Earlier bounded ISO/AF-lock hardware evidence does not complete the full interactive
 key matrix. GUI acceptance remains a separate visual check.
+
+The live window briefly presents the lores stream from the request used for
+its saved main still. The JSON sidecar records the exposure, analogue gain,
+digital gain, white balance, and sensor timestamp reported for that still.
+Both streams remain configured during capture. Small differences from scaling
+and ISP processing are possible, and successive auto frames can differ while
+controls converge. CLI exposure and gain overrides are applied on startup.
+A still uses the active session controls and the application only reads
+configuration again on a new launch.

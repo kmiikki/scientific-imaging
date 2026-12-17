@@ -1,8 +1,10 @@
-"""Register the two offline manuals in standard desktop application menus."""
+"""Register offline manuals and optionally create user desktop shortcuts."""
 
+import argparse
 import base64
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -77,18 +79,82 @@ if ($removed -and !(Get-ChildItem -LiteralPath $folder -Force | Select-Object -F
 
 
 def linux_entry(target, mode, label):
-    launcher = target / "bin/spi-docs"
+    application = mode == 'desktop'
+    launcher = str(target / ('bin/spi' if application else 'bin/spi-docs'))
+    token = launcher.replace('%', '%%')
+    if any(char not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-%' for char in token):
+        token = '"' + ''.join('\\' + char if char in '\\"`$' else char for char in token) + '"'
+    command = token.replace('\\', '\\\\') + (' --desktop' if application else f' {mode}')
+    try_exec = launcher.replace('\\', '\\\\')
     return (
         "[Desktop Entry]\n"
         "Type=Application\n"
         f"Name={label}\n"
-        f"TryExec={launcher}\n"
-        f"Exec={launcher} {mode}\n"
-        "Icon=help-browser\n"
-        "Terminal=false\n"
+        f"TryExec={try_exec}\n"
+        f"Exec={command}\n"
+        f"Icon={'utilities-terminal' if application else 'help-browser'}\n"
+        f"Terminal={'true' if application else 'false'}\n"
         "Categories=Education;Science;\n"
         "X-ScientificImaging-Managed=true\n"
     ).encode()
+
+
+def user_shortcuts(target):
+    """Publish executable Desktop Entries with no dependency on the checkout."""
+    env = dict(os.environ, SSH_CONNECTION='verify-installed-manuals')
+    release = subprocess.check_output([target / 'bin/spi', '--version'], text=True, timeout=15)
+    version = re.fullmatch(r'spi (\d+)\.(\d+)\.(\d+)\s*', release)
+    if not version or tuple(map(int, version.groups())) < (1, 2, 7):
+        raise ValueError('Update Scientific Imaging to 1.2.7 or later before creating shortcuts')
+    for mode in LABELS:
+        manual = subprocess.check_output([target / 'bin/spi-docs', mode], env=env, text=True, timeout=15)
+        with Path(manual.strip()).open('rb') as pdf:
+            if pdf.read(5) != b'%PDF-':
+                raise ValueError(f'The installed {LABELS[mode][1]} is not a PDF.')
+    desktop = Path(subprocess.check_output(['xdg-user-dir', 'DESKTOP'], text=True, timeout=15).rstrip('\n'))
+    if not desktop.is_absolute() or desktop.resolve() == Path.home().resolve():
+        raise ValueError('Configure an XDG desktop directory before creating shortcuts.')
+    desktop.mkdir(parents=True, exist_ok=True)
+    if desktop.stat().st_uid != os.getuid():
+        raise ValueError(f'The desktop directory belongs to another user: {desktop}')
+    choices = {'desktop': ('', 'Scientific Imaging'), **LABELS}
+    conflicts = False
+    for mode, (slug, label) in choices.items():
+        path = desktop / ('scientific-imaging' + ('-' + slug if slug else '') + '.desktop')
+        contents = linux_entry(target, mode, label)
+        with tempfile.NamedTemporaryFile(dir=desktop) as temp:
+            temp.write(contents)
+            temp.flush()
+            os.fchmod(temp.fileno(), 0o755)
+            try:
+                os.link(temp.name, path)
+            except FileExistsError:
+                info = path.lstat()
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                        or info.st_mode & 0o022 or path.read_bytes() != contents):
+                    print(f'Existing shortcut preserved: {path}. Rename it to install this shortcut.', file=sys.stderr)
+                    conflicts = True
+                    continue
+                if not info.st_mode & stat.S_IXUSR:
+                    path.chmod(0o755)
+        print(f'{label}: {path}')
+    return int(conflicts)
+
+
+def main(argv=None):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from spi_launcher import linux_platform
+    parser = argparse.ArgumentParser(description='Create the three Scientific Imaging shortcuts on your desktop.')
+    parser.add_argument('--target', type=Path, default=LINUX_PREFIX, help='installed Scientific Imaging prefix')
+    args = parser.parse_args(argv)
+    if os.getuid() == 0 or os.getuid() != os.geteuid():
+        parser.error('run this optional setup as the desktop user')
+    if linux_platform() != 'rpi':
+        parser.error('desktop setup requires Raspberry Pi OS Trixie')
+    target = args.target.resolve(strict=True)
+    if any(ch in str(target) for ch in '\r\n'):
+        parser.error('the installation path cannot contain line breaks')
+    return user_shortcuts(target)
 
 
 def sync_linux(target, *, install, trust):
@@ -143,3 +209,10 @@ def sync_windows(root, *, install):
             print(f"SPi: Start menu shortcut update exited with status {done.returncode}.", file=sys.stderr)
     except (OSError, subprocess.SubprocessError) as error:
         print(f"SPi: could not update Start menu shortcuts: {error}", file=sys.stderr)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f'Desktop setup: {error}. Verify the installation with 02-diagnose.sh.')

@@ -56,7 +56,7 @@ def arguments(argv=None):
     p.add_argument('--low',type=int,default=0,help='inclusive shadow threshold, 8-bit DN, 0 <= low < high')
     p.add_argument('--high',type=int,default=255,help='inclusive highlight threshold, 8-bit DN, low < high <= 255')
     p.add_argument('--rotate',type=int,choices=(0,90,180,270),default=0,help='clockwise display and saved image rotation in degrees, after native ROI crop')
-    p.add_argument('--analysis',choices=('show','hide'),default='hide',help='initial visibility of detailed analysis text; metrics are always computed')
+    p.add_argument('--analysis',choices=('show','hide'),default='hide',help='initial visibility of detailed analysis text')
     p.add_argument('--show-keys',action='store_true',help='start with the keyboard guide open (toggle with ?)')
     p.add_argument('--hist-background',choices=('overlay','opaque'),default='overlay',help='background treatment; opaque uses 100 percent')
     p.add_argument('--hist-opacity',type=int,metavar='PERCENT',default=35,help='overlay background coverage, integer percent 0..100; curves independent')

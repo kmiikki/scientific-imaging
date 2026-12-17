@@ -1,5 +1,20 @@
 # Scientific Imaging changelog
 
+## 1.2.7
+
+- The Linux installer uses compact per-application manifests and verified shared
+  file reuse. A durable per-application transaction supports interrupted
+  updates and `--repair` of managed launchers or payloads.
+- Optional Raspberry Pi desktop setup adds the experiment terminal and two
+  offline PDF shortcuts. The terminal stays available for subsequent commands.
+- Cam-imgcheck 0.3.3 puts help below the preview or in a paginated overlay
+  and wraps status readbacks at control boundaries.
+- CamPreview RPi 1.1.3 separates shutter and analogue gain prompts. Python
+  camera windows select a compatible Qt platform with user overrides honored.
+- Camera RPi 1.1.3 shows a capture preview synchronized with the saved still and
+  records requested controls separately from the captured frame's readback.
+- `spi` and `spi-docs` use the suite version and ship both updated PDF guides.
+
 ## 1.2.6
 
 - CamPreview RPi 1.1.2 and USB Preview 0.11.2 share a responsive layout for

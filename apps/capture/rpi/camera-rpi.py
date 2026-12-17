@@ -31,7 +31,7 @@ from camera_shared.dataset_metadata import portable_config_sources, portable_req
 from camera_shared.image_metadata import capture_metadata, resolve_attribution
 from camera_shared.terminal_output import add_output_arguments, configure_pi_logging, resolve_output_level
 
-VERSION = '1.1.2'
+VERSION = '1.1.3'
 
 
 def positive(value):
@@ -353,7 +353,7 @@ def preview_image(frame, settings, bounds, full_resolution, roi_view):
 
 
 def keyboard_sections(af_supported, paused=False):
-    controls = (('+ / -', 'Exposure'), ('.', '20 ms'), ('0', 'Auto exposure'),
+    controls = (('+ / -', 'Exposure'), ('. (dot)', '20 ms'), ('0', 'Auto exposure'),
                 ('W', 'White balance in terminal'))
     if af_supported:
         controls += (('A', 'Focus in terminal'),)
@@ -395,27 +395,44 @@ def preview_window_size(image_size, screen):
     return max(1, round(width*scale)), max(1, round(height*scale))
 
 
-def update_settings(config, cap):
-    settings = config['settings']
-    settings['exposure']['auto'] = cap.manual_us is None
-    if cap.manual_us is not None:
-        settings['exposure']['exposure_ms'] = cap.manual_us / 1000
-        settings['exposure']['analogue_gain'] = cap.expected_gain
+def apply_frame_settings(settings, record):
+    exposure = settings['exposure']
+    requested = record['exposure']['requested_us']
+    gain = record['configured_analogue_gain']
+    exposure['auto'] = requested is None
+    if requested is None:
+        exposure.pop('exposure_ms', None)
     else:
-        if cap.fixed_gain is None:
-            settings['exposure'].pop('analogue_gain', None)
-        else:
-            settings['exposure']['analogue_gain'] = cap.fixed_gain
-    settings['white_balance']['auto'] = cap.wb_state['mode'] == 'auto'
-    if cap.wb_gains is not None:
-        red, blue = cap.wb_state['requested_colour_gains']
+        exposure['exposure_ms'] = requested / 1000
+    if gain is None:
+        exposure.pop('analogue_gain', None)
+    else:
+        exposure['analogue_gain'] = gain
+    wb = record['white_balance']
+    settings['white_balance']['auto'] = wb['mode'] == 'auto'
+    if wb['requested_colour_gains'] is not None:
+        red, blue = wb['requested_colour_gains']
         settings['white_balance'].update(rgain=red, bgain=blue)
+
+
+def update_settings(config, cap):
+    apply_frame_settings(config['settings'], cap._snapshot())
 
 
 def make_snapshot(config, camera, record, image, received, number, session_id, log, started, start_mono, args):
     still = config['capture']['still']
     stem = f'{session_id}_{number:0{still["digits"]}d}'
     snapshot = common.committed_config(config['tree'], 'rpi', tool='camera.py', stem=stem, hardware_key=camera['key'])
+    recorded = snapshot['cameras'][camera['key']]
+    apply_frame_settings(recorded, record)
+    # A resolved session may explicitly return to auto gain after inheriting a
+    # fixed default. Keep other cameras' inherited values when exporting it.
+    inherited = snapshot['defaults'].get('exposure', {})
+    if record['configured_analogue_gain'] is None and 'analogue_gain' in inherited:
+        gain = inherited.pop('analogue_gain')
+        for key, settings in snapshot['cameras'].items():
+            if key != camera['key']:
+                settings.setdefault('exposure', {}).setdefault('analogue_gain', gain)
     name = storage.image_name(number, still, config['settings']['image']['format'])
     meta = f'rpicam-{stem}.json'
     snapshot['general']['output_dir'] = '.'
@@ -430,6 +447,7 @@ def make_snapshot(config, camera, record, image, received, number, session_id, l
     snapshot['session'].update(id=session_id, started_at=started,
         capture={'number': number, 'number_text': f'{number:0{still["digits"]}d}', 'image_file': name,
                  'snapshot_file': meta, 'log_file': log.name, 'frame_received_at': received,
+                 'pixel_source': record.get('pixel_source', 'main'),
                  'elapsed_s': time.monotonic()-start_mono, 'width': image.shape[1], 'height': image.shape[0]},
         readback={'observed_at': received, 'synchronized_with_image': True,
                   'controls': record['frame_metadata'], 'camera': camera_identity, 'details': record},
@@ -625,22 +643,25 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
         next_preview = 0.0
         window_aspect = None
         display_size = None
+        captured_preview = None
+        review_until = 0.0
         if not args.once:
             report.write('? help in preview | P pause/resume | S save | Space/Enter capture | Q/Esc quit')
 
-        def acquire_and_write(number):
+        def acquire_and_write(number, pair):
             with camera_lock:
                 try:
-                    full, record, received = cap.capture_still()
+                    full, record, received = cap.capture_still(include_preview=pair)
                 except BaseException:
                     cap.picam.cancel_all_and_flush()
                     raise
-                update_settings(config, cap)
+                paired = cap.take_capture_preview()
                 image = saved_image(full, settings, bounds)
                 snapshot, name, meta = make_snapshot(config, camera, record, image, received, number,
                     session_id, log, started, start_mono, args)
-            return write_shot(directory, image, snapshot, name, meta,
-                deepcopy(settings['image']), attribution, args.force, csv_state)
+            saved = write_shot(directory, image, snapshot, name, meta,
+                               deepcopy(settings['image']), attribution, args.force, csv_state)
+            return saved, paired
 
         def save_paused(number):
             # The preview record belongs to this lores frame even after a
@@ -655,13 +676,18 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
             snap['capture'].update(pixel_source='paused-preview', preview_xywh=region)
             if region is None:
                 snap['applied_roi'] = None
-            return executor.submit(write_shot, directory, image, snapshot, name, meta,
-                deepcopy(settings['image']), attribution, args.force, csv_state)
+            def save():
+                saved = write_shot(directory, image, snapshot, name, meta,
+                                   deepcopy(settings['image']), attribution, args.force, csv_state)
+                return saved, None
+            return executor.submit(save)
 
         def render():
             nonlocal window_aspect
             if window is not None:
-                shown = preview_image(frame, settings, bounds, config['resolution'], roi_view)
+                showing_capture = captured_preview is not None and not paused
+                shown = preview_image(captured_preview if showing_capture else frame, settings, bounds,
+                                      config['resolution'], roi_view)
                 shown_size = (shown.shape[1], shown.shape[0])
                 if hasattr(window, 'normal') and hasattr(window, 'screen') and shown_size != window_aspect:
                     window.normal = preview_window_size(shown_size, window.screen)
@@ -678,8 +704,10 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
                     lines.append(paused_label)
                 if status != 'READY':
                     lines.append(status)
+                if showing_capture:
+                    lines.append('Capture preview (same sensor frame as the still)')
                 if text and not show_help:
-                    lines += [f'Frame {number:0{still["digits"]}d}', cap.status_text(),
+                    lines += [f'Frame {number:0{still["digits"]}d}', '' if showing_capture else cap.status_text(),
                               f'SAVE {"ROI" if bounds else "FOV"} | VIEW {"ROI" if roi_view else "FOV"} | R {settings["transforms"]["rotate"]}']
                 commands = (('?', 'Help'), ('P', 'Resume' if paused else 'Pause'),
                             ('S', 'Save frozen preview' if paused else 'Capture & save'))
@@ -693,7 +721,8 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
         while True:
             if pending is not None and pending.done():
                 try:
-                    result = pending.result()
+                    result, captured_preview = pending.result()
+                    review_until = time.monotonic() + .75
                     report.write(f'SAVED {result["session"]["capture"]["image_file"]}; completed_at={datetime.now().astimezone().isoformat()}')
                     number += 1
                     status = 'READY'
@@ -718,6 +747,9 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
                     continue
                 key = 32
             elif window:
+                if captured_preview is not None and time.monotonic() >= review_until:
+                    captured_preview = None
+                    dirty = True
                 if isinstance(window, PreviewWindow):
                     size = window.size()
                     if size != display_size:
@@ -770,7 +802,9 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
                     render()
                     if window:
                         cv2.waitKey(1)
-                    pending = save_paused(number) if preview_save else executor.submit(acquire_and_write, number)
+                    captured_preview = None
+                    pending = (save_paused(number) if preview_save else
+                               executor.submit(acquire_and_write, number, window is not None and not paused))
                 except (ValueError, RuntimeError, cv2.error) as exc:
                     failed = True
                     status = 'ERROR: '+str(exc)
@@ -820,7 +854,7 @@ def run(args, report, *, factory=None, cameras=None, window_factory=PreviewWindo
             executor.shutdown(wait=True)
             if pending is not None:
                 try:
-                    result = pending.result()
+                    result, _ = pending.result()
                     report.write('SAVED during shutdown: '+result['session']['capture']['image_file'])
                 except Exception as exc:
                     report.write('SAVE FAILED during shutdown: '+str(exc))

@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 
 from .camera_preview import PreviewWindow, ShortcutRun, _shortcut_mask, draw_shortcut_row, screen_size
+from .gui_platform import qt_platform
 
 BACKGROUND = (29, 25, 22)
 HEADING = (43, 36, 31)
@@ -44,7 +45,7 @@ def desktop_geometry():
         if user32.SystemParametersInfoW(48, 0, ctypes.byref(work), 0):
             available = work.right - work.left, work.bottom - work.top
     elif sys.platform.startswith('linux'):
-        if os.environ.get('WAYLAND_DISPLAY') and not os.environ.get('QT_QPA_PLATFORM', '').startswith('xcb'):
+        if os.environ.get('WAYLAND_DISPLAY') and not (qt_platform() or '').startswith('xcb'):
             try:
                 modes = json.loads(desktop_query('wlr-randr', '--json'))
                 sizes = []

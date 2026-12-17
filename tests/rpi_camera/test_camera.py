@@ -246,6 +246,19 @@ class Tests(unittest.TestCase):
         self.assertIn('ScalerCrop', record['frame_metadata'])
         self.assertEqual(cap.picam.stream, 'lores')
 
+    def test_capture_preview_belongs_to_the_still_request(self):
+        cap, fake = self.backend()
+        _, live = cap.read()
+        old_timestamp = cap.preview_record['frame_metadata']['SensorTimestamp']
+        image, record, _ = cap.capture_still(include_preview=True)
+        paired = cap.take_capture_preview()
+        self.assertEqual(paired.shape, live.shape)
+        self.assertEqual(fake.requests[-1].streams, ['lores', 'main'])
+        self.assertEqual(image[0, 0, 0], record['frame_metadata']['TestPixel'])
+        self.assertGreater(record['frame_metadata']['SensorTimestamp'], old_timestamp)
+        self.assertEqual(cap.preview_record['frame_metadata']['SensorTimestamp'], old_timestamp)
+        self.assertIsNone(cap.take_capture_preview())
+
     def test_request_released_on_array_error(self):
         cap, fake = self.backend()
         fake.array_error = True

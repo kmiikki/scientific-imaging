@@ -1,57 +1,13 @@
 """Choose the Qt platform for this process and estimate its desktop work area."""
 
+from functools import lru_cache
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
-import sys
-import sysconfig
 
-import cv2
 from camera_shared.camera_preview import screen_size
-
-
-def qt_version():
-    return re.search(r'^\s*GUI:\s*QT([56])\b', cv2.getBuildInformation(), re.MULTILINE)
-
-
-def qt_platform():
-    """Keep the caller's choice and account for OpenCV wheels' private Qt."""
-    env = os.environ
-    requested = env.get('QT_QPA_PLATFORM')
-    if not sys.platform.startswith('linux') or requested or not (qt := qt_version()):
-        return requested
-    if not (env.get('WAYLAND_DISPLAY') or env.get('WAYLAND_SOCKET') or env.get('XDG_SESSION_TYPE') == 'wayland'):
-        return requested
-    if not env.get('DISPLAY'):
-        return requested
-
-    version = qt[1]
-    bundled = Path(cv2.__file__).parent / 'qt/plugins/platforms'
-    paths = [Path(p) / 'platforms' for p in env.get('QT_PLUGIN_PATH', '').split(os.pathsep) if p]
-    if override := env.get('QT_QPA_PLATFORM_PLUGIN_PATH'):
-        paths.append(Path(override))
-    if bundled.is_dir():
-        paths.append(bundled)
-    else:
-        multiarch = sysconfig.get_config_var('MULTIARCH')
-        roots = [Path(sys.prefix) / 'lib', Path('/usr/lib'), Path('/usr/lib64')]
-        if multiarch:
-            roots.append(Path('/usr/lib') / multiarch)
-        paths.extend(root / f'qt{version}/plugins/platforms' for root in roots)
-    plugins = {file.name for path in paths for file in path.glob('libq*.so')}
-    supported = []
-    if plugins.intersection({'libqwayland.so', 'libqwayland-generic.so'}):
-        supported.append('wayland')
-    elif 'libqwayland-egl.so' in plugins:
-        supported.append('wayland-egl')
-    if 'libqxcb.so' in plugins:
-        supported.append('xcb')
-    requested = ';'.join(supported) or None
-    if requested:
-        env['QT_QPA_PLATFORM'] = requested
-    return requested
+from camera_shared.gui_platform import qt_platform
 
 
 def command_output(*command):
@@ -79,16 +35,34 @@ def wayland_size():
         return None
 
 
+@lru_cache(maxsize=1)
+def x11_work_area():
+    geometry = re.search(r'=\s*(-?\d+),\s*(-?\d+),\s*(\d+),\s*(\d+)',
+                         command_output('xprop', '-root', '_NET_WORKAREA'))
+    return tuple(map(int, geometry.groups())) if geometry else None
+
+
+def window_origin(platform):
+    """Position an X11 window once so growing its first frame keeps it visible."""
+    env = os.environ
+    if not env.get('DISPLAY') or (env.get('WAYLAND_DISPLAY') and not (platform or '').startswith('xcb')):
+        return None
+    if area := x11_work_area():
+        return area[0] + 8, area[1] + 8
+    # Some XWayland desktops do not publish work-area hints. Leave room for
+    # the usual top panel whenever the desktop size is the fallback as well.
+    return 8, 40
+
+
 def desktop_viewport(platform):
     """Reserve desktop panel and window decoration space in display coordinates."""
     env = os.environ
     wayland = not (platform or '').startswith('xcb') and env.get('WAYLAND_DISPLAY')
     width, height = (wayland_size() if wayland else None) or screen_size()
     # XWayland also exposes the desktop work area in the usual Pi session.
-    work_area = re.search(r'=\s*-?\d+,\s*-?\d+,\s*(\d+),\s*(\d+)',
-                          command_output('xprop', '-root', '_NET_WORKAREA')) if env.get('DISPLAY') else None
-    if work_area and int(work_area[1]) <= width and int(work_area[2]) <= height:
-        width, height = int(work_area[1]), int(work_area[2])
+    work_area = x11_work_area() if env.get('DISPLAY') else None
+    if work_area and 0 < work_area[2] <= width and 0 < work_area[3] <= height:
+        width, height = work_area[2:]
         decoration = 36
     else:
         decoration = 76

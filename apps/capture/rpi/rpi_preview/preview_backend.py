@@ -118,6 +118,11 @@ class PreviewCapture(rc.PicameraCapture):
         self.status = {}
 
     def set_exposure(self, milliseconds):
+        previous_us = self.manual_us or self.metadata.get('ExposureTime', 83333) or 83333
+        requested_us = None
+        if milliseconds is not None:
+            rc._checked(milliseconds * 1000, self.exposure_limits, 'ExposureTime (us)')
+            requested_us = round(milliseconds * 1000)
         low,high = self.frame_limits
         max_fps = 1e6/low
         if self.target_fps > max_fps:
@@ -131,9 +136,42 @@ class PreviewCapture(rc.PicameraCapture):
         maximum = min(math.floor(high),math.floor(1e6/self.min_fps)) if self.strict else math.floor(high)
         if minimum > maximum:
             raise ValueError('FPS limits cannot be represented by camera FrameDurationLimits')
-        super().set_exposure(milliseconds)
-        self.picam.set_controls({'FrameDurationLimits':(minimum,maximum)})
+        controls = {'FrameDurationLimits': (minimum, maximum)}
+        gain = self.fixed_gain
+        release_coupled_gain = False
+        if self.independent_exposure_gain:
+            # libcamera's Auto/Manual enum values are 0 and 1 for both controls.
+            controls.update(ExposureTimeMode=int(requested_us is not None), AnalogueGainMode=int(gain is not None))
+            if requested_us is not None:
+                controls['ExposureTime'] = requested_us
+            if gain is not None:
+                controls['AnalogueGain'] = gain
+        else:
+            if requested_us is None:
+                if gain is not None or self.manual_us is not None:
+                    self.events.append('This camera couples exposure and gain. Both are now automatic.')
+                controls.update(AeEnable=True, ExposureTime=0, AnalogueGain=0.0)
+                release_coupled_gain = True
+                gain = None
+            else:
+                if gain is None:
+                    live_gain = self.expected_gain if self.manual_us is not None else self.metadata.get('AnalogueGain')
+                    gain = live_gain if rc._finite(live_gain) and live_gain >= self.gain_limits[0] else self.gain_limits[0]
+                    if self.started and self.manual_us is None:
+                        self.events.append(f'This camera couples exposure and gain. Manual exposure holds gain at {gain:g}x.')
+                controls.update(AeEnable=False, ExposureTime=requested_us, AnalogueGain=gain)
+        if gain is not None:
+            rc._checked(gain, self.gain_limits, 'AnalogueGain')
+        self.picam.set_controls(controls)
+        if release_coupled_gain:
+            self.fixed_gain = None
+        self.manual_us, self.expected_gain = requested_us, gain
+        self.timeout = max(5.0, 3 * max(previous_us, requested_us or 83333) / 1_000_000 + 2)
         self._changed()
+
+    @property
+    def independent_exposure_gain(self):
+        return {'ExposureTimeMode', 'AnalogueGainMode'} <= self.controls.keys()
 
     def set_white_balance(self, automatic, red=None, blue=None, *, verify=True):
         return super().set_white_balance(automatic,red,blue,verify=False)
@@ -322,15 +360,16 @@ class PreviewCapture(rc.PicameraCapture):
         elif name == 'wb':
             self.set_white_balance(*args)
         elif name == 'exposure':
-            milliseconds,gain = args
-            if gain is not None:
-                rc._checked(gain,self.gain_limits,'AnalogueGain')
-            if milliseconds is not None:
-                rc._checked(milliseconds*1000,self.exposure_limits,'ExposureTime')
+            self.set_exposure(*args)
+        elif name == 'gain':
+            gain, = args
+            if not self.independent_exposure_gain and (gain is None) != (self.manual_us is None):
+                raise ValueError('This camera couples automatic exposure and gain. Select a manual exposure first '
+                                 'or press 0 to return both controls to automatic.')
             old = self.fixed_gain
             self.fixed_gain = gain
             try:
-                self.set_exposure(milliseconds)
+                self.set_exposure(None if self.manual_us is None else self.manual_us / 1000)
             except Exception:
                 self.fixed_gain = old
                 raise

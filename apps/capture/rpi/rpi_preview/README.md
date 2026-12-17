@@ -47,7 +47,8 @@ DISPLAY=:0 XAUTHORITY="$HOME/.Xauthority" QT_QPA_PLATFORM=xcb \
 | W | White balance menu: auto or red/blue gains |
 | A | AF menu on AF cameras: continuous auto, one-shot lock, distance, LensPosition, restore |
 | + / - | Step exposure by about one third EV |
-| 0 | Return to auto exposure; explicit fixed gain stays fixed |
+| B | Set analogue gain in the terminal |
+| 0 | Return to auto exposure |
 | Q / Esc | Exit and release camera; window close and Ctrl+C also exit |
 
 For E/W/A, type answers in the interactive SSH terminal and return focus to the preview window. `cancel` or `q` cancels. IMX477 has no AF menu and explicit AF options are rejected. IMX708 `--focus-distance` accepts `75mm`, `7.5cm`, `0.075m`, and `inf`; LensPosition is in dioptres. Metadata states do not prove optical sharpness.
@@ -65,3 +66,9 @@ Use DISPLAY/XAUTHORITY from an authorized active display session. The example
 active session; setting variables alone does not establish a working display.
 The current application installer uses `/opt/sci/bin-rpi/`; the flat
 `/opt/scientific-imaging` layout above belongs to the older installation method.
+
+Exposure and analogue gain use separate prompts. Enter accepts the displayed
+mode or value, and `cancel` discards the change. The camera can retain the
+other control when libcamera exposes independent exposure and gain modes.
+With coupled controls, manual exposure holds gain and the preview reports when
+returning to automatic exposure also returns gain to automatic.

@@ -38,6 +38,25 @@ def open_pdf(path):
     if os.name == "nt":
         os.startfile(str(path))
         return
+    mime = shutil.which('xdg-mime')
+    if sys.platform.startswith('linux') and mime:
+        try:
+            default = subprocess.run([mime, 'query', 'default', 'application/pdf'], text=True,
+                                     capture_output=True, timeout=3).stdout.strip().lower()
+        except (OSError, subprocess.SubprocessError):
+            default = ''
+        # Some Trixie desktops associate PDFs with GIMP's image import dialog.
+        # Open the guide directly in a locally available PDF reader in that case.
+        if default in ('gimp.desktop', 'org.gimp.gimp.desktop'):
+            viewer = next((exe for name in ('evince', 'atril', 'okular', 'qpdfview', 'zathura', 'mupdf')
+                           if (exe := shutil.which(name))), None)
+            if viewer:
+                process = subprocess.Popen([viewer, str(path)], stdin=subprocess.DEVNULL, start_new_session=True)
+                try:
+                    if process.wait(timeout=.25) == 0:
+                        return
+                except subprocess.TimeoutExpired:
+                    return
     viewer = shutil.which("xdg-open")
     if viewer:
         invocation = [viewer, str(path)]

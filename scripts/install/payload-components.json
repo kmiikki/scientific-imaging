@@ -1,0 +1,267 @@
+{
+  "camera-preview": {
+    "files": [
+      "apps/capture/usb/camera_shared/__init__.py",
+      "apps/capture/usb/camera_shared/camera_preview.py",
+      "apps/capture/usb/camera_shared/gui_platform.py",
+      "apps/capture/usb/camera_shared/shortcut_fonts/Inter-Regular.otf",
+      "apps/capture/usb/camera_shared/shortcut_fonts/Inter-SemiBold.otf",
+      "apps/capture/usb/camera_shared/shortcut_fonts/OFL"
+    ],
+    "requires": []
+  },
+  "camera-status-panel": {
+    "files": [
+      "apps/capture/usb/camera_shared/preview_panel.py"
+    ],
+    "requires": [
+      "camera-preview"
+    ]
+  },
+  "camera-metadata": {
+    "files": [
+      "apps/capture/usb/camera_shared/__init__.py",
+      "apps/capture/usb/camera_shared/dataset_metadata.py",
+      "apps/capture/usb/camera_shared/image_metadata.py",
+      "apps/capture/usb/camera_shared/camera_session.py",
+      "apps/capture/usb/camera_shared/terminal_output.py",
+      "apps/capture/usb/camera_shared/config_discovery.py",
+      "apps/capture/usb/camera_shared/controls.py",
+      "apps/capture/usb/camera_shared/iso.py",
+      "apps/capture/usb/camera_shared/errors.py",
+      "apps/capture/usb/camera_shared/roi.py",
+      "apps/capture/usb/camera_shared/roi_common.py",
+      "apps/capture/usb/capture_common/__init__.py",
+      "apps/capture/usb/capture_common/files.py",
+      "apps/capture/usb/capture_common/logfile.py",
+      "apps/capture/usb/capture_common/values.py",
+      "apps/capture/usb/capture_common/prompts.py",
+      "apps/capture/usb/capture_common/terminal.py",
+      "apps/capture/usb/camera_shared/camera_common.py"
+    ],
+    "requires": []
+  },
+  "usb-controls": {
+    "files": [
+      "shared/usb-tools/camera_tests_10/camera_usb.py",
+      "shared/usb-tools/camera_tests_10/camera_usb_windows.py",
+      "shared/usb-tools/camera_tests_10/camera_capture_usb.py",
+      "shared/usb-tools/camera_tests_10/camera_common.py",
+      "shared/usb-tools/camera_tests_10/camera_defaults.py",
+      "shared/usb-tools/camera_tests_10/roi_common.py"
+    ],
+    "requires": [
+      "terminal-input"
+    ]
+  },
+  "usb-capture": {
+    "files": [
+      "apps/capture/usb/camera_shared/backends/__init__.py",
+      "apps/capture/usb/camera_shared/backends/usb/__init__.py",
+      "apps/capture/usb/camera_shared/backends/usb/acquisition.py",
+      "apps/capture/usb/camera_shared/backends/usb/backend.py",
+      "apps/capture/usb/camera_shared/backends/usb/camera_capture_usb.py",
+      "apps/capture/usb/camera_shared/backends/usb/camera_usb.py",
+      "apps/capture/usb/camera_shared/backends/usb/camera_usb_windows.py",
+      "apps/capture/usb/camera_shared/backends/usb/controls.py",
+      "apps/capture/usb/camera_shared/backends/usb/exposure_quirks.py",
+      "apps/capture/usb/camera_shared/camera_common.py",
+      "apps/capture/usb/camera_shared/camera_session.py",
+      "apps/capture/usb/camera_shared/config_discovery.py",
+      "apps/capture/usb/camera_shared/control_prompts.py",
+      "apps/capture/usb/camera_shared/controls.py",
+      "apps/capture/usb/camera_shared/dataset_metadata.py",
+      "apps/capture/usb/camera_shared/detection.py",
+      "apps/capture/usb/camera_shared/errors.py",
+      "apps/capture/usb/camera_shared/image_metadata.py",
+      "apps/capture/usb/camera_shared/interfaces.py",
+      "apps/capture/usb/camera_shared/iso.py",
+      "apps/capture/usb/camera_shared/motion/__init__.py",
+      "apps/capture/usb/camera_shared/motion/core.py",
+      "apps/capture/usb/camera_shared/motion/producer.py",
+      "apps/capture/usb/camera_shared/preview.py",
+      "apps/capture/usb/camera_shared/preview_controls.py",
+      "apps/capture/usb/camera_shared/preview_panel.py",
+      "apps/capture/usb/camera_shared/roi.py",
+      "apps/capture/usb/camera_shared/roi_common.py",
+      "apps/capture/usb/camera_shared/settle.py",
+      "apps/capture/usb/camera_shared/still_defaults.py",
+      "apps/capture/usb/camera_shared/terminal_output.py",
+      "apps/capture/usb/capture_common/__init__.py",
+      "apps/capture/usb/capture_common/clock.py",
+      "apps/capture/usb/capture_common/files.py",
+      "apps/capture/usb/capture_common/integration.py",
+      "apps/capture/usb/capture_common/logfile.py",
+      "apps/capture/usb/capture_common/program/__init__.py",
+      "apps/capture/usb/capture_common/program/compiler.py",
+      "apps/capture/usb/capture_common/program/coordinator.py",
+      "apps/capture/usb/capture_common/program/diagnostics.py",
+      "apps/capture/usb/capture_common/program/model.py",
+      "apps/capture/usb/capture_common/program/parser.py",
+      "apps/capture/usb/capture_common/program/profiles.py",
+      "apps/capture/usb/capture_common/program/runtime_model.py",
+      "apps/capture/usb/capture_common/prompts.py",
+      "apps/capture/usb/capture_common/robustness.py",
+      "apps/capture/usb/capture_common/schedule/__init__.py",
+      "apps/capture/usb/capture_common/schedule/csvio.py",
+      "apps/capture/usb/capture_common/schedule/editor.py",
+      "apps/capture/usb/capture_common/schedule/model.py",
+      "apps/capture/usb/capture_common/schedule/semantics.py",
+      "apps/capture/usb/capture_common/schedule/terminal_ui.py",
+      "apps/capture/usb/capture_common/terminal.py",
+      "apps/capture/usb/capture_common/values.py"
+    ],
+    "requires": [
+      "camera-preview"
+    ]
+  },
+  "pi-roi": {
+    "files": [
+      "shared/usb-tools/camera_tests_10/camera_common.py",
+      "shared/usb-tools/camera_tests_10/camera_defaults.py",
+      "shared/usb-tools/camera_tests_10/camera_rpi.py",
+      "shared/usb-tools/camera_tests_10/roi_common.py",
+      "apps/roi/editor/roi-camera-rpi.py",
+      "apps/roi/editor/roi-select.py"
+    ],
+    "requires": [
+      "camera-metadata",
+      "terminal-input"
+    ]
+  },
+  "pi-preview": {
+    "files": [
+      "apps/capture/rpi/rpi_preview/__init__.py",
+      "apps/capture/rpi/rpi_preview/preview_backend.py",
+      "apps/capture/rpi/rpi_preview/preview_deps.py",
+      "apps/capture/rpi/rpi_preview/preview_geometry.py"
+    ],
+    "requires": [
+      "pi-roi",
+      "camera-status-panel"
+    ]
+  },
+  "pi-still": {
+    "files": [
+      "apps/capture/rpi/rpi_still/__init__.py",
+      "apps/capture/rpi/rpi_still/rpi_still_backend.py",
+      "apps/capture/rpi/rpi_still/rpi_still_deps.py",
+      "apps/capture/rpi/rpi_still/rpi_still_storage.py"
+    ],
+    "requires": [
+      "pi-roi",
+      "camera-preview"
+    ]
+  },
+  "timelapse-scheduling": {
+    "files": [
+      "apps/capture/usb/tlcam/__init__.py",
+      "apps/capture/usb/tlcam/capture_timing.py",
+      "apps/capture/usb/tlcam/cli.py",
+      "apps/capture/usb/tlcam/config.py",
+      "apps/capture/usb/tlcam/display.py",
+      "apps/capture/usb/tlcam/events.py",
+      "apps/capture/usb/tlcam/final_settings.py",
+      "apps/capture/usb/tlcam/interactive.py",
+      "apps/capture/usb/tlcam/interfaces.py",
+      "apps/capture/usb/tlcam/live.py",
+      "apps/capture/usb/tlcam/program_adapter.py",
+      "apps/capture/usb/tlcam/runtime.py",
+      "apps/capture/usb/tlcam/schedule.py",
+      "apps/capture/usb/tlcam/scheduler.py",
+      "apps/capture/usb/tlcam/simulation.py",
+      "apps/capture/usb/tlcam/storage.py",
+      "apps/capture/usb/tlcam/terminal.py"
+    ],
+    "requires": [
+      "usb-capture"
+    ]
+  },
+  "video-recording": {
+    "files": [
+      "apps/capture/usb/vrecorder/__init__.py",
+      "apps/capture/usb/vrecorder/cli.py",
+      "apps/capture/usb/vrecorder/config.py",
+      "apps/capture/usb/vrecorder/finalization.py",
+      "apps/capture/usb/vrecorder/integrity.py",
+      "apps/capture/usb/vrecorder/le.py",
+      "apps/capture/usb/vrecorder/le_cli.py",
+      "apps/capture/usb/vrecorder/le_linux.py",
+      "apps/capture/usb/vrecorder/le_preview.py",
+      "apps/capture/usb/vrecorder/le_process.py",
+      "apps/capture/usb/vrecorder/le_spatial.py",
+      "apps/capture/usb/vrecorder/le_startup.py",
+      "apps/capture/usb/vrecorder/motion.py",
+      "apps/capture/usb/vrecorder/playback.py",
+      "apps/capture/usb/vrecorder/playback_cli.py",
+      "apps/capture/usb/vrecorder/preview.py",
+      "apps/capture/usb/vrecorder/program.py",
+      "apps/capture/usb/vrecorder/program_adapter.py",
+      "apps/capture/usb/vrecorder/pts_disk.py",
+      "apps/capture/usb/vrecorder/readiness.py",
+      "apps/capture/usb/vrecorder/ring_buffer_prototype.py",
+      "apps/capture/usb/vrecorder/runtime.py",
+      "apps/capture/usb/vrecorder/session.py",
+      "apps/capture/usb/vrecorder/session_cli.py",
+      "apps/capture/usb/vrecorder/spatial.py",
+      "apps/capture/usb/vrecorder/storage.py",
+      "apps/capture/usb/vrecorder/storage_budget.py",
+      "apps/capture/usb/vrecorder/storage_camera.py",
+      "apps/capture/usb/vrecorder/storage_journal.py",
+      "apps/capture/usb/vrecorder/storage_mkv.py",
+      "apps/capture/usb/vrecorder/storage_protocol.py",
+      "apps/capture/usb/vrecorder/storage_publication.py",
+      "apps/capture/usb/vrecorder/storage_recovery.py",
+      "apps/capture/usb/vrecorder/transitions.py",
+      "apps/capture/usb/vrecorder/validate_mkv.py",
+      "apps/capture/usb/vrecorder/video_config.py",
+      "apps/capture/usb/vrecorder/native/storage_build.sh",
+      "apps/capture/usb/vrecorder/native/storage_native.c"
+    ],
+    "requires": [
+      "usb-capture"
+    ]
+  },
+  "pi-video-light": {
+    "files": [
+      "apps/capture/rpi/rpi_vrecorder_le/__init__.py",
+      "apps/capture/rpi/rpi_vrecorder_le/preview.py",
+      "apps/capture/rpi/rpi_vrecorder_le/recording.py",
+      "apps/capture/rpi/vrecorder-le-rpi.py",
+      "apps/capture/rpi/camera-rpi.py"
+    ],
+    "requires": [
+      "video-recording",
+      "pi-still"
+    ]
+  },
+  "awb-analysis": {
+    "files": [
+      "apps/calibration/awb/awb_analysis.py"
+    ],
+    "requires": []
+  },
+  "roi-editor-tools": {
+    "files": [
+      "apps/roi/editor/roi-select.py",
+      "apps/roi/editor/roi-camera-usb.py",
+      "apps/roi/editor/roi-camera-rpi.py",
+      "apps/roi/extraction/roi-autocrop.py",
+      "apps/roi/extraction/roi-crop.py",
+      "apps/roi/extraction/roi-ini2json.py",
+      "apps/roi/extraction/roi-margins.py",
+      "apps/roi/analysis/roi-info.py"
+    ],
+    "requires": [
+      "pi-roi",
+      "usb-controls",
+      "camera-preview"
+    ]
+  },
+  "terminal-input": {
+    "files": [
+      "shared/usb-tools/camera_tests_10/cli_input.py"
+    ],
+    "requires": []
+  }
+}

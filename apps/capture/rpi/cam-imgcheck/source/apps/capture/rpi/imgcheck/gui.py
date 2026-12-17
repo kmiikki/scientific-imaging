@@ -15,7 +15,7 @@ from camera_shared.camera_preview import (
     draw_shortcut_row, rotate_image, shortcut_rows,
 )
 from . import ISP_NAMES, VERSION
-from .gui_platform import desktop_viewport, qt_platform
+from .gui_platform import desktop_viewport, qt_platform, window_origin
 from .regions import stream_rect
 from .review import analyze_patch, set_isp
 from .sharpness_history import SharpnessHistory, draw_history
@@ -49,7 +49,7 @@ KEY_GUIDE = (
         ('I', 'Select ISP control'), (', / .', 'Adjust ISP'),
     )),
     ('General controls', (
-        ('X', 'FAST / VERIFIED'), ('T', 'Measurements'), ('?', 'Help'), ('Tab', 'Next page'), ('Q / Esc', 'Quit'),
+        ('X', 'FAST / VERIFIED'), ('T', 'Measurements'), ('?', 'Help'), ('Tab / Shift+Tab', 'Next / previous page'), ('Q / Esc', 'Quit'),
     )),
 )
 
@@ -172,7 +172,7 @@ def render(shot, region, roi_view, hist, metrics, status, args, *, mode='REVIEW'
         lines = [
             f'Analysis  {region.source} {region.xywh}   View  {"ROI" if roi_view else "FOV"}   Save  {target}',
             f'Main  {region.size}   Sensor  {sensor.get("size")} {sensor.get("bit_depth")} bit   Rotation {args.rotate} deg',
-            f'Y mean  FOV {shot.metrics["fov_bw_mean"]:.2f}   area {metrics["bw_mean"]:.2f}   Sharpness  {number(metrics["sharpness"])}   Clipped  {metrics["clipped_percent"]:.2f}%',
+            f'Y mean  FOV {(shot.metrics or metrics)["fov_bw_mean"]:.2f}   area {metrics["bw_mean"]:.2f}   Sharpness  {number(metrics["sharpness"])}   Clipped  {metrics["clipped_percent"]:.2f}%',
             f'AF  {focus.get("method")}   Lens D (req / actual)  {number(focus.get("requested_lens_position"))} / {number(md.get("LensPosition"))}   state {md.get("AfState")}   window {record["af_window"]["status"]}',
             f'WB  {wb["mode"]}   R/B (req / actual)  {wb.get("requested_colour_gains")} / {md.get("ColourGains")}',
             f'Digital gain  {number(md.get("DigitalGain"))}   f/ (operator) {args.aperture}   ISP  {selected_isp or "--"}  {record["isp_requested"].get(selected_isp)} / {md.get(selected_isp)}',
@@ -193,7 +193,7 @@ def render(shot, region, roi_view, hist, metrics, status, args, *, mode='REVIEW'
 
     layout = window_layout((h, w) if portrait_turn else (w, h),
                            (args.display_width, args.display_height), viewport,
-                           'help' if args.show_keys else 'measurements' if args.analysis == 'show' else '')
+                           'help' if args.show_keys else 'measurements' if args.analysis == 'show' else '', base, keys)
     width, height = layout.image
     mapping = ViewMap(xywh,width,height,args.rotate)
     scaled_w,scaled_h = (height,width) if portrait_turn else (width,height)
@@ -382,16 +382,19 @@ def compact_height(width):
 
 def compact_rows(base, width):
     rows = []
-    for index, (text, style) in enumerate(base):
-        count = 2 if index == 1 and width < 440 else 1
-        lines = list(text_lines(text, style, width - 2 * MARGIN))
-        if len(lines) > count:
-            last = lines[count - 1]
-            while last and text_width(last + '...', style) > width - 2 * MARGIN:
-                last = last[:-1]
-            lines[count - 1] = last.rstrip() + '...'
-        rows.extend((style, (TextRun(MARGIN, line),)) for line in lines[:count])
-        rows.extend((style, ()) for _ in range(count - len(lines)))
+    available = width - 2 * MARGIN
+    for text, style in base:
+        line = ''
+        # Keep each requested / actual pair together when the footer can
+        # accommodate it. Ordinary prose wraps at word boundaries.
+        for field in text.split(' | '):
+            joined = f'{line} | {field}' if line else field
+            if line and text_width(joined, style) > available:
+                rows.extend(text_rows([(line, style)], width))
+                line = field
+            else:
+                line = joined
+        rows.extend(text_rows([(line, style)], width))
     return tuple(rows)
 
 
@@ -402,71 +405,93 @@ class WindowLayout:
     footer_height: int
     extra: str
     extra_height: int = 0
-    side_width: int = 0
+    overlay_height: int = 0
 
 
-@lru_cache(maxsize=32)
-def window_layout(size, limits, viewport, extra):
+def window_layout(size, limits, viewport, extra, base=(), keys=()):
     native_w, native_h = size
     window_w, window_h = viewport
     max_w, max_h = min(window_w, limits[0]), min(window_h, limits[1])
 
-    def fit_preview(reserved, width_limit=max_w):
+    def fit_preview(reserved):
         available = max_h
+        previous = available
         while True:
-            scale = min(width_limit / native_w, available / native_h)
+            scale = min(max_w / native_w, available / native_h)
             width, height = max(1, round(native_w * scale)), max(1, round(native_h * scale))
             footer_w = max(width, min(320, window_w))
-            footer_h = compact_height(footer_w)
+            footer_h = max(compact_height(footer_w), 8 + rows_height(compact_rows(base, footer_w))
+                           + rows_height(command_rows(keys, footer_w)))
             remaining = window_h - height - footer_h - reserved
             if remaining >= 0 or height == 1:
                 return (width, height), footer_w, footer_h
-            available = max(1, height + remaining)
+            available = max(1, min(height + remaining, previous - 1))
+            previous = available
 
     image, width, height = fit_preview(0)
     if extra == 'help':
         bottom = max(map(rows_height, help_columns(width)[1])) + 4
         if image[1] + height + bottom <= window_h:
             return WindowLayout(image, width, height, extra, bottom)
-        if window_w >= 824:
-            side_image, side_footer, side_status = fit_preview(0, min(max_w, window_w - 504))
-            side = min(820, window_w - side_footer)
-            side_height = max(map(rows_height, help_columns(side)[1])) + 4
-            if side_height <= window_h:
-                return WindowLayout(side_image, side_footer, side_status, extra, side_height, side)
-    if extra:
-        reserved = min(330, window_h // 2, max(0, window_h - compact_height(min(320, window_w)) - 1))
+        overlay = min(image[1], 300, max(115, image[1] * 5 // 9))
+        return WindowLayout(image, width, height, extra, overlay_height=overlay)
+    if extra == 'measurements':
+        reserved = min(330, window_h // 2, max(0, window_h - height - 1))
         image, width, height = fit_preview(reserved)
         return WindowLayout(image, width, height, extra, reserved)
     return WindowLayout(image, width, height, extra)
 
 
-def paged_columns(width, height, columns, page, *, cached):
+def paginate(rows, height):
+    groups = [[]]
+    for style, runs in rows:
+        continuation = (style == 'command' and not any(run.key for run in runs))
+        if groups[-1] and groups[-1][-1][0] != 'section' and not continuation:
+            groups.append([])
+        groups[-1].append((style, runs))
+    pages = [[]]
+    used = 0
+    for group in groups:
+        needed = rows_height(group)
+        # A heading travels with its first command, and wrapped commands stay
+        # together when there is enough room on a whole page.
+        for block in (group,) if needed <= height else ([row] for row in group):
+            size = rows_height(block)
+            if used and used + size > height:
+                pages.append([])
+                used = 0
+            pages[-1].extend(block)
+            used += size
+    return tuple(tuple(page) for page in pages)
+
+
+def paged_columns(width, height, columns, page, *, cached, trim=False):
+    if max(map(rows_height, columns)) + 4 <= height:
+        pages = 1
+    else:
+        available = max(HELP_ROW_HEIGHT, height - SHORTCUT_ROW_HEIGHT - 4)
+        columns = tuple(paginate(col, available) for col in columns)
+        pages = max(map(len, columns))
+        page %= pages
+        columns = tuple(column[page] if page < len(column) else () for column in columns)
+    footer = SHORTCUT_ROW_HEIGHT if pages > 1 else 0
+    if trim:
+        height = min(height, max(map(rows_height, columns)) + footer + 4)
     panel = np.full((height, width, 3), PANEL_BG, np.uint8)
-    if not height:
-        return panel
     column_width = width // len(columns)
-    page_size = max(map(len, columns))
-    pages = 1
-    if max(map(rows_height, columns)) + 4 > height:
-        available = height - SHORTCUT_ROW_HEIGHT - 4
-        page_size = max(1, available // max(row_height(style) for col in columns for style, _ in col))
-        pages = math.ceil(max(map(len, columns)) / page_size)
-    page %= pages
     for index, rows in enumerate(columns):
-        visible = rows[page * page_size:(page + 1) * page_size]
-        content = (static_panel if cached else draw_panel)(column_width, visible)
+        content = (static_panel if cached else draw_panel)(column_width, rows)
         x = index * column_width
-        panel[:min(height, len(content)), x:x + column_width] = content[:height]
-    if pages > 1 and height >= SHORTCUT_ROW_HEIGHT:
-        draw_shortcut_row(panel[-SHORTCUT_ROW_HEIGHT:],
-                          shortcut_rows((('Tab', f'Next page ({page+1}/{pages})'),), width)[0])
+        visible = min(max(0, height - footer), len(content))
+        panel[:visible, x:x + column_width] = content[:visible]
+    if footer and height >= footer:
+        draw_shortcut_row(panel[-footer:], shortcut_rows((('Tab / Shift+Tab', f'Page {page+1}/{pages}'),), width)[0])
     return panel
 
 
 @lru_cache(maxsize=32)
-def help_panel(width, height, page):
-    panel = paged_columns(width, height, help_columns(width)[1], page, cached=True)
+def help_panel(width, height, page, *, overlay=False):
+    panel = paged_columns(width, height, help_columns(width)[1], page, cached=True, trim=overlay)
     panel.setflags(write=False)
     return panel
 
@@ -474,9 +499,8 @@ def help_panel(width, height, page):
 def with_panels(display, layout, base, keys, details, page):
     width, height = layout.image
     footer_w, footer_h = layout.footer_width, layout.footer_height
-    side, extra_h = layout.side_width, layout.extra_height
-    total_h = max(height + footer_h, extra_h) if side else height + footer_h + extra_h
-    canvas = np.empty((total_h, footer_w + side, 3), dtype=np.uint8)
+    extra_h = layout.extra_height
+    canvas = np.empty((height + footer_h + extra_h, footer_w, 3), dtype=np.uint8)
     canvas[:height, :width] = display
     canvas[:height, width:] = PANEL_BG
     canvas[height:] = PANEL_BG
@@ -486,13 +510,12 @@ def with_panels(display, layout, base, keys, details, page):
     canvas[y:y + len(status_panel), :footer_w] = status_panel
     y += len(status_panel)
     canvas[y:y + len(keys_panel), :footer_w] = keys_panel
-    if layout.extra == 'help':
-        extra_panel = help_panel(side or footer_w, extra_h, page)
-        if side:
-            canvas[:extra_h, footer_w:] = extra_panel
-            canvas[:, footer_w:footer_w + 2] = SECTION_BG
-        else:
-            canvas[height + footer_h:] = extra_panel
+    if layout.overlay_height:
+        overlay = help_panel(width, layout.overlay_height, page, overlay=True)
+        area = canvas[height - len(overlay):height, :width]
+        cv2.addWeighted(overlay, .93, area, .07, 0, dst=area)
+    elif layout.extra == 'help':
+        canvas[height + footer_h:] = help_panel(footer_w, extra_h, page)
     elif details:
         canvas[height + footer_h:] = paged_columns(
             footer_w, extra_h, (text_rows(details, footer_w),), page, cached=False)
@@ -629,6 +652,7 @@ def run_gui(session):
     isp=args.isp_select or (selected[0] if selected else None)
     platform = qt_platform()
     viewport = desktop_viewport(platform)
+    origin = window_origin(platform)
     if args.debug:
         print(f'GUI viewport {viewport[0]}x{viewport[1]} | Qt platform {platform or "default"}', flush=True)
 
@@ -652,6 +676,8 @@ def run_gui(session):
 
     def submit(kind,fn,*params,**kwargs):
         nonlocal pending,action,started
+        session.presentation['preview_analysis'] = hist != 'off' or sharpness is not None or (
+            args.analysis == 'show' and not args.show_keys)
         session.presentation.update(rotate=args.rotate,analysis=args.analysis,view='roi' if roi_view else 'fov',hist_visible=hist!='off',hist_mode=channels,
             hist_background=args.hist_background,hist_opacity=args.hist_opacity,hist_position=args.hist_position,
             isp_selected=isp,preview_mode=args.preview_mode)
@@ -727,6 +753,9 @@ def run_gui(session):
                     t=perf_counter_ns()
                     if dirty:
                         if shown is not None:
+                            if (metrics is None and (hist != 'off' or (args.analysis == 'show' and not args.show_keys))
+                                    and (mode != 'LIVE' or not args.show_keys)):
+                                metrics = session.display_metrics(shown.image, regions.active)
                             canvas,mapping=render(shown,regions.active,roi_view,hist,metrics,
                                 error_notice or status,args,mode=mode,selected_isp=isp,
                                 fps=fps if mode=='LIVE' else None,viewport=viewport,page=page,requested=requested,
@@ -734,10 +763,11 @@ def run_gui(session):
                         else:
                             size = regions.active.xywh[2:] if roi_view else regions.size
                             oriented = size[::-1] if args.rotate in (90, 270) else size
-                            layout = window_layout(oriented, (args.display_width, args.display_height), viewport,
-                                                   'help' if args.show_keys else 'measurements' if args.analysis == 'show' else '')
                             base, keys = status_rows(mode, session.cap.camera, args.preview_mode,
                                                      None, '', error_notice or status, args.show_keys)
+                            layout = window_layout(oriented, (args.display_width, args.display_height), viewport,
+                                                   'help' if args.show_keys else 'measurements' if args.analysis == 'show' else '',
+                                                   base, keys)
                             blank = np.zeros((*layout.image[::-1], 3), np.uint8)
                             canvas = with_panels(blank, layout, base, keys, [], page)
                             mapping = None
@@ -761,12 +791,15 @@ def run_gui(session):
                         cv2.imshow(TITLE, preview)
                     else:
                         cv2.imshow(TITLE, canvas)
+                    if origin is not None:
+                        cv2.moveWindow(TITLE, *origin)
+                        origin = None
                     rendered=perf_counter_ns()
                     display_ns=rendered-t
                     dirty=False
                     drag_dirty=False
                 t=perf_counter_ns()
-                code=cv2.waitKey(10)
+                code = cv2.waitKeyEx(10)
                 now=perf_counter_ns()
                 if fresh in ('preview','tune'):
                     display_times.append(rendered)
@@ -863,8 +896,8 @@ def run_gui(session):
                         page=0
                         dirty = True
                         command = None
-                    elif key == '\t':
-                        page+=1
+                    elif code in (9, 0xFF09, 0xFE20, 0x01000001, 0x01000002):
+                        page += -1 if code in (0xFE20, 0x01000002) else 1
                         dirty=True
                         command=None
                     elif key == 'p' and mode in ('LIVE','PAUSED') and shown is not None:

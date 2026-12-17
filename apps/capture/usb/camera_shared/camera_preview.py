@@ -8,6 +8,8 @@ import textwrap
 import time
 import numpy as np
 
+from .gui_platform import qt_platform
+
 
 def rotate_image(image, degrees=0):
     codes = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
@@ -210,6 +212,7 @@ def shortcut_panel(width, sections, *, compact=False):
 
 class PreviewWindow:
     def __init__(self, name, fullscreen=False, *, flags=None, screen=None, normal=None):
+        qt_platform()
         self.name = name
         self.flags = (cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO) if flags is None else flags
         self.display_width = None

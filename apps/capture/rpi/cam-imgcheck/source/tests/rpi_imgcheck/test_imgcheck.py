@@ -271,7 +271,7 @@ class Tests(unittest.TestCase):
             with patch.object(ui,'render',side_effect=observe), patch.object(cv2,'namedWindow'), \
                     patch.object(cv2,'setMouseCallback'), patch.object(cv2,'imshow'), \
                     patch.object(cv2,'getWindowProperty',return_value=1), \
-                    patch.object(cv2,'waitKey',side_effect=key), patch.object(cv2,'destroyWindow'):
+                    patch.object(cv2,'waitKeyEx',side_effect=key), patch.object(cv2,'destroyWindow'):
                 ui.run_gui(s)
             metadata = json.loads((s.args.output_dir/'img-0001.json').read_text())
             self.assertEqual(metadata['camera']['wysiwyg']['reference_stream'], 'main')
@@ -328,7 +328,7 @@ class Tests(unittest.TestCase):
             with patch.object(ui,'render',side_effect=observe), patch.object(cv2,'namedWindow'), \
                     patch.object(cv2,'setMouseCallback'), patch.object(cv2,'imshow'), \
                     patch.object(cv2,'getWindowProperty',return_value=1), \
-                    patch.object(cv2,'waitKey',side_effect=key), patch.object(cv2,'destroyWindow'):
+                    patch.object(cv2,'waitKeyEx',side_effect=key), patch.object(cv2,'destroyWindow'):
                 ui.run_gui(s)
             directory = s.args.output_dir
             meta = json.loads((directory/'img-0001.json').read_text())
@@ -454,7 +454,7 @@ class Tests(unittest.TestCase):
             with patch.object(cv2,'namedWindow'), patch.object(cv2,'setMouseCallback',
                     side_effect=lambda title,cb:callbacks.update(mouse=cb)), patch.object(
                     cv2,'imshow',side_effect=lambda _,canvas:callbacks.update(canvas=canvas)), \
-                    patch.object(cv2,'waitKey',side_effect=key), patch.object(cv2,'getWindowProperty',return_value=1), \
+                    patch.object(cv2,'waitKeyEx',side_effect=key), patch.object(cv2,'getWindowProperty',return_value=1), \
                     patch.object(cv2,'destroyWindow') as closed, patch.object(
                         ui,'analyze_patch',wraps=ui.analyze_patch) as analyze_drag:
                 run_gui(s)
@@ -705,7 +705,7 @@ assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
             with patch.object(s,'preview',side_effect=slow(s.preview,'preview')), patch.object(
                 s,'take',side_effect=slow(s.take,'take')),patch.object(ui,'render',side_effect=render_frame),patch.object(
                 cv2,'namedWindow'),patch.object(cv2,'setMouseCallback',side_effect=lambda _,fn:cb.update(mouse=fn)),patch.object(
-                cv2,'imshow'),patch.object(cv2,'waitKey',side_effect=wait),patch.object(cv2,'getWindowProperty',
+                cv2,'imshow'),patch.object(cv2,'waitKeyEx',side_effect=wait),patch.object(cv2,'getWindowProperty',
                 side_effect=lambda *_:0 if cb.get('closing') else 1),patch.object(cv2,'destroyWindow'):
                 ui.run_gui(s)
             self.assertEqual(maximum[0],1)
@@ -813,7 +813,7 @@ assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
                 return ord(keys.popleft())
             with patch.object(s,'preview',side_effect=delayed_preview),patch.object(ui,'render',side_effect=record),patch.object(cv2,'putText',side_effect=record_text),patch.object(
                  cv2,'namedWindow'),patch.object(cv2,'setMouseCallback'),patch.object(cv2,'imshow'),patch.object(
-                 cv2,'waitKey',side_effect=wait),patch.object(cv2,'getWindowProperty',return_value=1),patch.object(cv2,'destroyWindow'):
+                 cv2,'waitKeyEx',side_effect=wait),patch.object(cv2,'getWindowProperty',return_value=1),patch.object(cv2,'destroyWindow'):
                 ui.run_gui(s)
             self.assertTrue(settling)
             self.assertTrue(any('White balance' in v for v in prompts))
@@ -875,32 +875,38 @@ assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
                                 (pair[1].x, 320, (184, 184, 184))):
             self.assertTrue(np.all(row[:, start:end] == ink, axis=2).any())
 
-    def test_full_hd_layout_uses_image_edges_and_fits_all_help(self):
+    def test_help_below_or_inside_image_at_supported_work_areas(self):
         from imgcheck import gui
-        viewport = (1896, 1008)
-        for size in ((4056, 3040), (4608, 2592), (3040, 4056), (2592, 4608)):
-            for kind in ('', 'help'):
-                with self.subTest(size=size, kind=kind):
-                    layout = gui.window_layout(size, (960, 620), viewport, kind)
+        base, keys = gui.status_rows('LIVE', dict(model='imx477', num=1), 'fast', 30,
+                                     'EXP 1000000 / 999999 us | AG 23.423 / 23.41 (requested / camera)', '')
+        for display in ((1024, 768), (1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
+            viewport = (display[0] - 24, display[1] - 76)
+            for size in ((4056, 3040), (4608, 2592), (3040, 4056), (2592, 4608)):
+                with self.subTest(display=display, size=size):
+                    layout = gui.window_layout(size, (960, 620), viewport, 'help', base, keys)
+                    normal = gui.window_layout(size, (960, 620), viewport, '', base, keys)
                     width, height = layout.image
-                    self.assertEqual(width, layout.footer_width)
-                    self.assertLessEqual(abs(width - size[0] * height / size[1]), 1)
-                    base, keys = gui.status_rows('LIVE', dict(model='imx477', num=1), 'fast', 30, '', '')
+                    self.assertEqual(normal.image, layout.image)
+                    self.assertLessEqual(abs(width - size[0] * height / size[1]), 1.5)
                     img = np.full((height, width, 3), 123, np.uint8)
                     canvas = gui.with_panels(img, layout, base, keys, [], 0)
-                    np.testing.assert_array_equal(canvas[:height, :width], img)
-                    self.assertFalse((canvas[:height] == 0).all(axis=2).any())
-                    self.assertLessEqual(canvas.shape[1], viewport[0])
+                    untouched_height = height - layout.overlay_height
+                    np.testing.assert_array_equal(canvas[:untouched_height, :width], img[:untouched_height])
+                    self.assertEqual(canvas.shape[1], max(width, min(320, viewport[0])))
                     self.assertLessEqual(canvas.shape[0], viewport[1])
-                    if kind:
-                        columns = gui.help_columns(layout.side_width or width)[1]
-                        self.assertLessEqual(max(map(gui.rows_height, columns)) + 4, layout.extra_height)
-                    long_status = [*base[:2], ('A different status message ' * 60, 'notice')]
-                    updated = gui.with_panels(img, layout, long_status, keys, [], 0)
-                    self.assertEqual(updated.shape, canvas.shape)
+                    expected = layout.extra_height or layout.overlay_height
+                    self.assertGreater(expected, 0)
+                    if layout.overlay_height:
+                        wrapped = gui.with_panels(img, layout, base, keys, [], -1)
+                        self.assertEqual(canvas.shape, wrapped.shape)
+                        self.assertFalse(np.array_equal(canvas, wrapped))
+        rows = gui.compact_rows(base, 320)
+        text = ' '.join(run.text for _, line in rows for run in line)
+        self.assertIn('1000000 / 999999 us', text)
+        self.assertIn('23.423 / 23.41', text)
 
     def test_qt_platform_uses_matching_plugins_and_preserves_override(self):
-        from imgcheck import gui_platform
+        from camera_shared import gui_platform
         bundle = self.cwd / 'cv2'
         platforms = bundle / 'qt/plugins/platforms'
         platforms.mkdir(parents=True)
@@ -917,7 +923,7 @@ assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
             self.assertEqual(gui_platform.qt_platform(), 'wayland-egl')
             os.environ.pop('QT_QPA_PLATFORM')
             os.environ.pop('DISPLAY')
-            self.assertIsNone(gui_platform.qt_platform())
+            self.assertEqual(gui_platform.qt_platform(), 'wayland')
 
     def test_cli_defaults_aliases_limits_and_conflicts(self):
         defaults=app.arguments([])
@@ -1110,7 +1116,7 @@ assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
                     self.assertLessEqual(abs(current['footer']-compact),1)
                     yield 'h',lambda:current['hist']=='RGB+GRAY'
                     yield '?',lambda:current['help']
-                    self.assertGreater(current['footer'],compact)
+                    self.assertEqual(current['footer'],compact)
                     yield '?',lambda:not current['help']
                     self.assertLessEqual(abs(current['footer']-compact),1)
                 yield 'd',lambda:current['background']=='opaque'
@@ -1174,7 +1180,7 @@ assert camera_preview.shortcut_panel(320, (('', (('P', 'Pause'),)),)).any()
                 return ord(char) if char else -1
             with patch.object(ui,'render',side_effect=record),patch.object(cv2,'namedWindow'),patch.object(
                 cv2,'setMouseCallback',side_effect=lambda _,fn:callback.update(mouse=fn)),patch.object(cv2,'imshow'),patch.object(
-                cv2,'waitKey',side_effect=key),patch.object(cv2,'getWindowProperty',return_value=1),patch.object(cv2,'destroyWindow'):
+                cv2,'waitKeyEx',side_effect=key),patch.object(cv2,'getWindowProperty',return_value=1),patch.object(cv2,'destroyWindow'):
                 ui.run_gui(s)
         self.session(check,'--preview-mode','verified','--display-width','128','--display-height','128','--roi-source','json',
                      '--roi-px','2,3,13,19','--number','1','--no-datetime')

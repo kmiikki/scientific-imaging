@@ -3,7 +3,7 @@
 Tools for scientific camera capture, calibration, region-of-interest selection,
 image analysis, perspective geometry and video workflows.
 
-**Scientific Imaging 1.2.6**
+**Scientific Imaging 1.2.7**
 
 [Changelog](CHANGELOG.md) · [Installation and updates](docs/installation/SCIENTIFIC_IMAGING_APPS.md)
 
@@ -27,8 +27,8 @@ Raspberry Pi OS Trixie ARM64 and Ubuntu use the shell installer. Windows x64 use
 
 ## Documentation
 
-- [Scientific Imaging 1.2.6 User Guide (PDF)](docs/manuals/Scientific_Imaging_1.2.6_User_Guide.pdf)
-- [Scientific Imaging 1.2.6 Color Calibration Guide (PDF)](docs/manuals/Scientific_Imaging_1.2.6_Color_Calibration_Guide.pdf)
+- [Scientific Imaging 1.2.7 User Guide (PDF)](docs/manuals/Scientific_Imaging_1.2.7_User_Guide.pdf)
+- [Scientific Imaging 1.2.7 Color Calibration Guide (PDF)](docs/manuals/Scientific_Imaging_1.2.7_Color_Calibration_Guide.pdf)
 
 Standard installations include both PDFs for offline use. Open them from the
 Scientific Imaging desktop shortcuts or run `spi-docs manual`, `spi-docs color`
@@ -82,6 +82,11 @@ Shared Python helpers resolve relative to the source/payload rather than the
 current working directory. Source commands can be invoked with their selected
 Python interpreter and absolute script path; keep the repository layout intact.
 Do not set a permanent global `PYTHONPATH` to a personal checkout.
+
+On Raspberry Pi OS, run `bash scripts/install/05-desktop.sh` as your desktop
+user to add the Scientific Imaging and two PDF shortcuts to your XDG desktop.
+The Scientific Imaging shortcut opens a terminal in an experiment directory.
+[Desktop and experiment workflow](docs/installation/SCIENTIFIC_IMAGING_APPS.md#optional-raspberry-pi-desktop-shortcuts)
 
 ## Usage, testing and limitations
 

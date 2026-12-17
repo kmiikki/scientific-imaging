@@ -83,8 +83,16 @@ def clean_path(path):
 def contents(root, name):
     path = root/name
     clean_path(path)
-    require(path.is_file(), f'missing regular file: {path}')
-    return path.read_bytes()
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode), f'missing regular file: {path}')
+        data = stream.read()
+        require(file_identity(info) == file_identity(os.fstat(stream.fileno())), f'source changed: {path}')
+        return data
+
+
+def file_identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns
 
 
 def check_entry(data, digest, path, interpreter):
@@ -133,7 +141,7 @@ def validate_installed(p, root, verified=None):
                 mode = 0o755 if relative_name in executables else 0o644
                 require(stat.S_IMODE(info.st_mode) == mode, f'incorrect permissions: {path}')
                 actual.add(relative_name)
-                fingerprint = (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
+                fingerprint = file_identity(info)
                 if relative_name != p['entry'] and (digest := verified.get(fingerprint)) is not None:
                     require(digest == expected[relative_name], f'checksum mismatch: {path}')
                     continue
@@ -313,7 +321,7 @@ def verify(p, runtime, entry=None, *, verified=None, verified_imports=None, cach
     return None
 
 
-def link_shared(source, dst, digest, root, owner):
+def link_shared(source, dst, digest, root, owner, *, verified=None):
     """Reuse only an intact, manager-owned nonexecutable file inside this prefix."""
     if not source.is_relative_to(root):
         return False
@@ -328,7 +336,10 @@ def link_shared(source, dst, digest, root, owner):
             current = os.fstat(stream.fileno())
             if not os.path.samestat(info, current) or info.st_ctime_ns != current.st_ctime_ns:
                 return False
-            if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+            known = verified.get(file_identity(current)) if verified is not None else None
+            if known is None:
+                known = hashlib.file_digest(stream, 'sha256').hexdigest()
+            if known != digest:
                 return False
             if os.fstat(stream.fileno()).st_ctime_ns != current.st_ctime_ns:
                 return False
@@ -340,7 +351,12 @@ def link_shared(source, dst, digest, root, owner):
                          errno.EOPNOTSUPP, errno.EPERM, errno.EXDEV):
             return False
         raise
-    if os.path.samestat(info, dst.lstat()):
+    linked = dst.lstat()
+    if (os.path.samestat(info, linked) and info.st_mtime_ns == linked.st_mtime_ns
+            and info.st_size == linked.st_size):
+        if verified is not None:
+            verified.pop(file_identity(info), None)
+            verified[file_identity(linked)] = digest
         return True
     dst.unlink()
     return False

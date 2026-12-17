@@ -31,13 +31,18 @@ def lifecycle_summary(action, before, after, rows, *, plan, verbose=False, sourc
     if source and source != after:
         print(f"Source version: {source}")
     print()
-    visible = [row for row in rows if verbose or row["action"] != "Keep"]
+    grouped = {"Migrate layout", "Shared components"}
+    visible = [row for row in rows if verbose or row["action"] not in grouped | {"Keep"}]
     if visible:
         headings = ("Application", "Installed" if plan else "Previous", "Target" if plan else "Current", "Action")
         records = [headings, *((row["name"], row["before"], row["after"], row["action"]) for row in visible)]
         name, old, new = (max(map(len, column)) for column in zip(*(record[:3] for record in records)))
-        for app, previous, current, operation in records:
-            print(f"{app:<{name}}  {previous:<{old}}  {current:<{new}}  {operation}")
+        for index, (app, previous, current, operation) in enumerate(records):
+            reason = visible[index - 1].get('reason') if index else None
+            print(f"{app:<{name}}  {previous:<{old}}  {current:<{new}}  {operation}"
+                  + (f'  ({reason})' if reason else ''))
+    if components := sorted({name.replace('-', ' ') for row in rows for name in row.get('shared_components', ())}):
+        print(f"Shared components changed ({len(components)}): {', '.join(components)}")
     warnings = {}
     for row in rows:
         for detail in row.get("warnings", ()):
@@ -57,7 +62,7 @@ def lifecycle_summary(action, before, after, rows, *, plan, verbose=False, sourc
                 print(f"    {detail}")
     counts = {name: sum(row["action"] == name for row in rows)
               for name in ("Install", "Keep", "Repair", "Rebuild", "Reinstall", "Remove",
-                           "Check at apply", "Skipped", "Blocked", "Error")}
+                           "Check at apply", "Skipped", "Blocked", "Error", *sorted(grouped))}
     updates = len(rows) - sum(counts.values())
     print()
     print(f"Applications checked: {len(rows)}")
@@ -67,6 +72,8 @@ def lifecycle_summary(action, before, after, rows, *, plan, verbose=False, sourc
         ("Install", "To be installed", "Installed"), ("Repair", "To be repaired", "Repaired"),
         ("Rebuild", "To be rebuilt", "Rebuilt"), ("Reinstall", "To be reinstalled", "Reinstalled"),
         ("Remove", "To be removed", "Removed"), ("Check at apply", "To verify at apply", "Pending verification"),
+        ("Migrate layout", "To migrate to compact manifests", "Migrated to compact manifests"),
+        ("Shared components", "To refresh for shared components", "Refreshed for shared components"),
         ("Skipped", "Skipped", "Skipped"), ("Blocked", "Blocked", "Blocked"),
     ):
         if counts[key]:

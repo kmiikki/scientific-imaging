@@ -25,7 +25,7 @@ bundled local modules from external dependencies. The optional native Pi preview
 | Pi camera application | `/opt/sci/bin-rpi/<application>` | `/opt/rpi/bin/python3` |
 | Optional C++ preview | `/opt/sci/bin-rpi/cam-preview` | ELF built on the target using Meson/Ninja |
 | Application files | `/opt/sci/lib/<name>-<version>/` | original internal module layout |
-| Installer records | `/opt/sci/lib/.sci-apps-v1/` | ownership manifests, lock and latest preview failure |
+| Installer records | `/opt/sci/lib/.sci-apps-v1/` | ownership manifests, recovery journals, lock and latest preview failure |
 
 A Python command is a relative symlink to the installed original entrypoint with
 a fixed shebang. No application wrappers are created. Shared helper lookup is
@@ -83,14 +83,18 @@ unchanged commands, interpreter and installation paths, and payload
 identifiers. Use `--debug` for full component errors. Native builds also print live Meson and
 Ninja output and elapsed-time notices during quiet stages.
 
-Each plan or apply uses a private RAM source snapshot and shares Python
-import results for the same interpreter during that operation. The installer
-still verifies manifest hashes, installed trees, ownership and permissions.
-Read-only Python payload checks run in the controller. A verified inode can
-provide its digest for other hard links during the same operation if its file
-identity and change timestamps still match. Every entrypoint and native helper
-is checked against its own manifest. App-local imports and loader checks run
-against the actual installed tree.
+Each Linux Python manifest contains the entrypoint, explicit application files,
+and the components declared in `app-catalog.json` and `payload-components.json`.
+Component dependencies are resolved before hashing. Add a runtime file to its
+component or application manifest when adding an import, asset, or subprocess
+entrypoint. Cam-imgcheck retains its independently pinned bundle.
+
+The controller reads and hashes each required source file once per operation.
+The bounded RAM snapshot and dependency probes are shared across the applications
+in a plan or update. Files are staged in the target filesystem after a free-space
+check. SHA-256, installed file lists, launcher targets, ownership and permissions
+are checked even for unchanged application versions. App-local import and loader
+checks run on staged publications and in diagnostics.
 
 During deployment, generic releases can share identical non-executable files
 through hard links. Each release has its own versioned tree and ownership record.
@@ -100,6 +104,12 @@ changes its directory entries. Other installed releases keep their links.
 Entry points, application-native executables and the separate Cam-imgcheck
 bundle keep independent payload files. Treat managed releases as immutable and
 use the installer to apply changes. [Phase 1 measurements](../testing/PHASE_1_ACCEPTANCE.md)
+
+A 1.2.6 installation can move to the compact manifests with its normal update
+selection. The existing ownership records are verified in place. The update
+reports the one-time layout migration separately from application upgrades and
+shared component changes. Installed selections and data outside verified
+payloads retain their existing paths.
 
 On Pi, the default menu choice and `--all` select the 76 standard commands. The camera category selects its standard subset. To add the native preview, use `--with-cam-preview` with `--all` or `--category camera`, choose the corresponding menu item, or install it separately with `--app cam-preview`. The installer reports unsupported commands
 separately from supported commands whose prerequisites are missing. It processes
@@ -127,8 +137,37 @@ source and available prerequisites without publishing files, installing
 dependencies, building applications or touching the Python environments. The
 plan estimates logical installed Python payload bytes before hard-link sharing. Native build space,
 native payloads and filesystem overhead are reported separately or excluded
-from the estimate. Python staging uses writable RAM storage. Where `/dev/shm`
-and `/tmp` are unsuitable, set `TMPDIR` to a writable tmpfs.
+from the estimate. Runtime probes and native build scratch use writable RAM
+storage. Set `TMPDIR` to a writable tmpfs when the default locations are unsuitable.
+
+## Optional Raspberry Pi desktop shortcuts
+
+After installing the suite and offline manuals, run this from the source checkout
+as the desktop user.
+
+```sh
+bash scripts/install/05-desktop.sh
+```
+
+The script uses the current XDG desktop folder, including localized names.
+It adds **Scientific Imaging**, **Scientific Imaging User Guide**, and
+**Scientific Imaging Color Calibration Guide**. The guides run `spi-docs manual`
+and `spi-docs color`. The shortcuts refer to installed commands, so they work
+after the source drive is removed. Repeating setup keeps the already installed
+shortcuts and reports conflicting names. If PDF files are associated with
+GIMP, Scientific Imaging uses an available PDF reader for these two commands.
+
+Open **Scientific Imaging** and select a working directory. New experiments
+default to `~/data/YYYY-MM-DD-SHORT_DESCRIPTION`, with the local date fixed
+for the current selection. The description accepts Unicode and turns spaces
+into hyphens. Confirm the proposed name. You can reuse an empty directory or
+explicitly choose to reuse a non-empty one. You can also edit the description
+or let the launcher propose the first available suffix beginning with `-02`.
+The existing-directory option accepts other paths and naming conventions.
+
+Use the interactive terminal to create and enter the needed subdirectories.
+Run `spi` or a direct command when ready. Continue in the same shell after a
+command exits.
 
 ## Launch installed applications
 
@@ -213,9 +252,8 @@ verified payload stay in place. Unexpected files inside a payload block removal.
 A separately installed verified Cam-imgcheck pilot is reported as `SKIPPED`.
 Maintain that pilot with its original manifest.
 
-Re-run the selected install after fixing a reported prerequisite or after a
-rolled-back install failure. For a missing command whose ownership record and
-payload are intact:
+Repeat an interrupted update using the verified source. To repair one managed
+application separately, run:
 
 ```sh
 ./install.sh --app roi-crop.py --repair --plan
@@ -223,12 +261,20 @@ sudo ./install.sh --app roi-crop.py --repair
 ./diagnose.sh --app roi-crop.py
 ```
 
-Repair restores only the verified link. Where the owned payload is missing or
-has changed, keep the files for administrator review and restore the exact
-recorded version from a verified backup. Use a fresh isolated `--target` to
-verify the source release before recovering a damaged prefix. Repair never
-adopts or overwrites a foreign command. The update rollback covers handled
-errors. Recovery after sudden power loss requires separate acceptance.
+The installer prepares and verifies the replacement before changing the current
+command. Its durable journal records the old and new receipts, the verified
+staged payload, and the launcher state. The launcher and receipt are replaced
+individually with atomic filesystem operations. The receipt is the commit
+point. An interrupted update finishes the verified publication or restores the
+previous state. The previous working payload stays available until the new
+receipt is durable. A retry resolves the same journal before changing the app.
+
+Repair first uses the verified installed files to restore a missing launcher.
+It can also rebuild missing or damaged managed files from the verified source
+release. A malformed receipt or foreign file needs administrator review. The
+installer reports the conflicting path and preserves the file. The recovery
+journal applies to Linux Python applications. The optional native preview uses
+its existing journal. See the [1.2.7 verification report](../testing/RELEASE_1_2_7.md).
 
 | Exit | Result | Meaning |
 |---|---|---|

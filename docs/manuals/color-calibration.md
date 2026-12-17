@@ -1,6 +1,6 @@
 # 1. Scope and offline use
 
-This guide covers repeatable white balance and camera color characterization in Scientific Imaging 1.2.6. It follows the measurement from reference target and camera setup through calibration, analysis, application, and verification. The companion User Guide covers installation, camera discovery, capture, and dataset handling.
+This guide covers repeatable white balance and camera color characterization in Scientific Imaging 1.2.7. It follows the measurement from reference target and camera setup through calibration, analysis, application, and verification. The companion User Guide covers installation, camera discovery, capture, and dataset handling.
 
 Open the installed guide with `spi-docs color`. On Windows, run `spi-docs.ps1 color` from the installed dispatcher's directory or choose the guide from the Scientific Imaging menu. The launcher prints the local PDF path in SSH and headless sessions.
 
@@ -179,7 +179,7 @@ Use the paired command only for truly matched data. USB CT measurements are a on
 
 # 9. References and attribution
 
-This guide accompanies Scientific Imaging 1.2.6. Software copyright and individual upstream credits are recorded in the repository license and notices. Scientific Imaging is maintained by Kim Miikki. The camera methods described here follow the current Picamera2, V4L2, and DirectShow application sources and the release catalog.
+This guide accompanies Scientific Imaging 1.2.7. Software copyright and individual upstream credits are recorded in the repository license and notices. Scientific Imaging is maintained by Kim Miikki. The camera methods described here follow the current Picamera2, V4L2, and DirectShow application sources and the release catalog.
 
 - Kim Miikki, *Raspberry Pi AWB determination methods and their statistical analyses*, Aalto University Science + Technology 7/2023, ISBN 978-952-64-1434-8. Reviewed the contents and the methods for native AWB, exhaustive search, Nelder-Mead objectives, grayness, and gain statistics. The historical workflow and figures describe earlier tools and experiments. [Historical report](https://github.com/kmiikki/rpi-camera/blob/master/documentation/Raspberry_Pi_AWB_determination_methods_and_their_statistical_analyses.pdf)
 - Scientific Imaging application catalog, Pi AWB workflow, and scientific color analysis. [Application catalog](https://github.com/kmiikki/scientific-imaging/blob/main/scripts/install/app-catalog.json) · [Pi AWB guide](https://github.com/kmiikki/scientific-imaging/blob/main/apps/calibration/awb/README-rpi.md) · [Scientific color analysis](https://github.com/kmiikki/scientific-imaging/blob/main/docs/testing/COLOUR_ANALYSIS.md)

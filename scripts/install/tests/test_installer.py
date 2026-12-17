@@ -1,6 +1,7 @@
 """Small camera-free lifecycle/failure checks; all fixtures are disposable."""
 import argparse
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
@@ -8,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,9 @@ class InstallerTests(unittest.TestCase):
         mask=os.umask(0o022);self.addCleanup(os.umask,mask)
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         self.root=Path(temp.name);self.source=self.root/'source';self.source.mkdir()
+        scratch = patch.object(m, 'work_directory', return_value=self.root)
+        scratch.start()
+        self.addCleanup(scratch.stop)
         self.target=self.root/'sci'
         self.a=argparse.Namespace(action='install',target=self.target,plan=False)
         self.version='1'
@@ -157,13 +162,155 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue((self.target/'bin/demo').is_symlink())
 
     def test_failed_python_update_restores_previous_release(self):
-        self.python_step('install');self.version='2';engine=m.engine
-        def fault(profile,source,target,action,work):
-            if action=='install' and profile['version']=='2':raise ValueError('injected install failure')
-            return engine(profile,source,target,action,work)
-        with patch.object(m,'engine',side_effect=fault),self.assertRaises(ValueError):self.python_step('update')
+        self.python_step('install')
+        self.version = '2'
+        with patch.object(m, 'stage_python', side_effect=ValueError('injected install failure')):
+            with self.assertRaisesRegex(ValueError, 'injected'):
+                self.python_step('update')
         self.assertIn('demo-1',os.readlink(self.target/'bin/demo'))
         self.assertEqual(m.owned(self.target,'demo')['version'],'1')
+
+    def test_write_failures_and_interrupt_keep_previous_application(self):
+        self.python_step('install')
+        self.version = '2'
+        write = m.transaction.write_json
+        replace = os.replace
+        fsync = os.fsync
+        original_build = self.build
+
+        def registry_error(path, *args, **kwargs):
+            if path == m.statefile(self.target, 'demo'):
+                raise OSError(errno.ENOSPC, 'registry full')
+            return write(path, *args, **kwargs)
+
+        def launcher_error(source, path):
+            if path == self.target/'bin/demo':
+                raise PermissionError('launcher replacement failed')
+            return replace(source, path)
+
+        def eject(*args, **kwargs):
+            profile, work = original_build(*args, **kwargs)
+            (work/'payload/entry.py').unlink()
+            return profile, work
+
+        def payload_write_error(fd):
+            if os.readlink(f'/proc/self/fd/{fd}').endswith('.python-demo-transaction/payload/entry.py'):
+                raise OSError(errno.ENOSPC, 'payload write failed')
+            return fsync(fd)
+
+        for fault, error in (
+            (patch.object(self, 'build', side_effect=eject), FileNotFoundError),
+            (patch.object(m.payload, 'contents', side_effect=OSError(errno.EIO, 'source read failed')), OSError),
+            (patch.object(m.shutil, 'disk_usage', return_value=shutil._ntuple_diskusage(0, 0, 0)), OSError),
+            (patch.object(m, 'stage_python', side_effect=KeyboardInterrupt), KeyboardInterrupt),
+            (patch.object(os, 'fsync', side_effect=payload_write_error), OSError),
+            (patch.object(m.transaction, 'write_json', side_effect=registry_error), OSError),
+            (patch.object(os, 'replace', side_effect=launcher_error), PermissionError),
+        ):
+            with self.subTest(error=error.__name__), fault, self.assertRaises(error):
+                self.python_step('update')
+            self.assertIn('demo-1', os.readlink(self.target/'bin/demo'))
+            self.assertEqual(m.owned(self.target, 'demo')['version'], '1')
+            self.assertFalse(m.transaction.Transaction.path(self.target, 'demo').exists())
+        self.assertEqual(self.python_step('update'), 'UPDATED')
+
+    def test_killed_publication_recovers_at_each_durable_boundary(self):
+        self.python_step('install')
+        journal = m.transaction.Transaction(self.target, 'demo')
+        for version, boundary in enumerate(('staging', 'payload', 'launcher', 'receipt'), 2):
+            with self.subTest(boundary=boundary):
+                self.version = str(version)
+                real_stage, real_launcher, write = m.stage_python, m.transaction.Transaction._launcher, m.transaction.write_json
+
+                def stop():
+                    os.kill(os.getpid(), signal.SIGKILL)
+
+                def stage(*args):
+                    if boundary == 'staging':
+                        payload = args[3]
+                        payload.mkdir()
+                        (payload/'entry.py').write_bytes(b'incomplete')
+                        stop()
+                    return real_stage(*args)
+
+                def launcher(tx, data, **kwargs):
+                    if boundary == 'payload':
+                        stop()
+                    real_launcher(tx, data, **kwargs)
+                    if boundary == 'launcher':
+                        stop()
+
+                def publish(path, *args, **kwargs):
+                    write(path, *args, **kwargs)
+                    if boundary == 'receipt' and path == journal.registry:
+                        stop()
+
+                pid = os.fork()
+                if pid == 0:
+                    with (patch.object(m, 'stage_python', stage),
+                          patch.object(m.transaction.Transaction, '_launcher', launcher),
+                          patch.object(m.transaction, 'write_json', publish)):
+                        self.python_step('update')
+                    os._exit(10)
+                _, status = os.waitpid(pid, 0)
+                self.assertEqual(os.waitstatus_to_exitcode(status), -signal.SIGKILL)
+                self.assertTrue(journal.directory.exists())
+                args = ['sci_apps.py', 'update', '--app', 'demo', '--target', str(self.target)]
+                entries = {'demo': dict(self.entries['demo'], platforms=['rpi'], runtime='system')}
+                with (patch.object(sys, 'argv', args), patch.object(m, 'catalog', return_value=entries),
+                      patch.object(m, 'build', self.build), patch.object(m, 'system', return_value='rpi'),
+                      contextlib.redirect_stdout(io.StringIO())):
+                    self.assertEqual(m.main(), 0)
+                    self.assertEqual(m.main(), 0)
+                self.assertEqual(m.owned(self.target, 'demo')['version'], self.version)
+                self.assertFalse(journal.directory.exists())
+            self.assertEqual(self.python_step('diagnose'), 'PASS')
+
+    def test_repair_rebuilds_missing_or_damaged_owned_payload(self):
+        self.python_step('install')
+        command = self.target/'bin/demo'
+        runtime = command.resolve().parent
+        self.a.repair = True
+        command.unlink()
+        shutil.rmtree(runtime)
+        self.assertEqual(self.python_step('install'), 'REPAIRED')
+        command.resolve().write_bytes(b'corrupted')
+        self.assertEqual(self.python_step('install'), 'REPAIRED')
+        self.assertEqual(self.python_step('install'), 'KEEP')
+        command.unlink()
+        command.symlink_to('/usr/bin/python3')
+        with self.assertRaisesRegex(ValueError, 'symlink does not match'):
+            self.python_step('install')
+        self.assertEqual(os.readlink(command), '/usr/bin/python3')
+
+    def test_scope_and_verified_snapshot_leave_unrelated_manifests_unchanged(self):
+        names = ('filesampler.py', 'pitch.py', 'rgbinfo.py')
+        entries = {name: m.catalog()[name] for name in names}
+        for entry in entries.values():
+            for path in m.paths_for(entry):
+                dest = self.source/path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(m.ROOT/path, dest)
+
+        def snapshot():
+            with (contextlib.ExitStack() as stack, patch.object(m, 'ROOT', self.source),
+                  patch.object(m.payload, 'contents', wraps=m.payload.contents) as reads):
+                operation = m.OperationWork(stack)
+                result = [m.build(name, entries[name], 'rpi', None, self.root, operation=operation)[0]['version']
+                          for name in names]
+                paths = [call.args[1] for call in reads.call_args_list]
+                self.assertEqual(len(paths), len(set(paths)))
+                return result
+
+        previous = snapshot()
+        with (self.source/entries[names[0]]['path']).open('a') as source:
+            source.write('\n# Simple patch\n')
+        current = snapshot()
+        self.assertEqual([a != b for a, b in zip(previous, current)], [True, False, False])
+        helper = self.source/'shared/usb-tools/camera_tests_10/cli_input.py'
+        with helper.open('a') as source:
+            source.write('\n# Shared patch\n')
+        self.assertEqual([a != b for a, b in zip(current, snapshot())], [True, True, False])
 
     def test_optional_failure_keeps_binary_and_continues(self):
         entry=self.native_fixture();before=entry.read_bytes()
@@ -173,7 +320,7 @@ class InstallerTests(unittest.TestCase):
         entries=dict(self.entries,**{'cam-preview':dict(rpi=True,native=True)})
         with patch.object(sys,'argv',args),patch.object(m,'ROOT',self.source),patch.object(m,'system',return_value='rpi'),patch.object(m,'catalog',return_value=entries),patch.object(m,'native_build',side_effect=ValueError('compiler failed')),patch.object(m,'dependencies',return_value=[]),patch.object(m,'python_component',side_effect=lambda *a, **kw:calls.append('demo')):
             self.assertEqual(m.main(),2)
-        self.assertEqual(calls,['demo']);self.assertEqual(entry.read_bytes(),before)
+        self.assertEqual(calls,['demo', 'demo']);self.assertEqual(entry.read_bytes(),before)
         self.assertEqual(m.native_tree(self.target,m.owned(self.target,'cam-preview')),entry.parent.parent)
         error=self.target/'lib/.sci-apps-v1/cam-preview-last-error.json'
         self.assertIn('compiler failed',error.read_text())
@@ -569,7 +716,7 @@ class InstallerTests(unittest.TestCase):
             **launcher_entries,
         }
         for entry in launcher_entries.values():
-            for asset in (entry['path'], *entry.get('payload_files', ())):
+            for asset in m.paths_for(entry):
                 dest = self.source / asset
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 if dest.suffix == '.pdf':

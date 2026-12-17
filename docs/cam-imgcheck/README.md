@@ -41,6 +41,11 @@ analysis.
 
 ![LIVE FAST and the compact shortcut bar using synthetic camera pixels](live-fast.png)
 
+The expanded keyboard guide fits below the image when space permits. On
+smaller work areas, the guide overlays the image and keeps the preview size.
+Use Tab and Shift+Tab to move between numbered pages. Exposure and gain
+readbacks wrap at parameter boundaries.
+
 ![Paused main view and the expanded keyboard guide using synthetic camera pixels](sharpness-paused-help.png)
 
 [Keyboard comparison at normal window sizes](../testing/PHASE_1_ACCEPTANCE.md#visual-comparison-for-the-operator)

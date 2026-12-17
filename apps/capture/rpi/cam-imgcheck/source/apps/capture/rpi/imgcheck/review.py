@@ -142,6 +142,13 @@ class Session:
             self.af_window = {'status': 'requested; readback unavailable', 'requested': values}
         cap._changed()
 
+    def display_metrics(self, full, region):
+        patch = crop_image(full, stream_rect(region.xywh, region.size, full.shape))
+        metrics = analyze_patch(patch, self.args.low, self.args.high)
+        metrics['fov_bw_mean'] = (metrics['bw_mean'] if region.source == 'fov' else
+                                  cv2.mean(cv2.cvtColor(full, cv2.COLOR_BGR2GRAY))[0])
+        return metrics
+
     def preview(self, *, companion=None):
         """Return an owned display source without changing the accepted still."""
         return self._acquire(False, companion)
@@ -157,14 +164,13 @@ class Session:
         region = self.regions.active
         # The image advances on each request. Reuse the latest lores analysis
         # between samples, and refresh immediately when the ROI changes.
-        refresh = (self.fast_analysis_ns is None or self.fast_region != region
-                   or acquired - self.fast_analysis_ns >= 200_000_000)
+        enabled = self.presentation.get('preview_analysis', True)
+        refresh = enabled and (self.fast_analysis_ns is None or self.fast_region != region
+                               or acquired - self.fast_analysis_ns >= 200_000_000)
         if refresh:
-            patch = crop_image(full, stream_rect(region.xywh, region.size, full.shape))
-            metrics = analyze_patch(patch, self.args.low, self.args.high)
-            metrics['fov_bw_mean'] = (metrics['bw_mean'] if region.source == 'fov' else
-                                      cv2.mean(cv2.cvtColor(full, cv2.COLOR_BGR2GRAY))[0])
-            self.fast_region, self.fast_metrics, self.fast_analysis_ns = region, metrics, acquired
+            self.fast_region = region
+            self.fast_metrics = self.display_metrics(full, region)
+            self.fast_analysis_ns = acquired
         cap = self.cap
         # FAST observes the current request without waiting for a settled
         # sequence or changing the verifier used by main-stream captures.
@@ -182,7 +188,7 @@ class Session:
         end = perf_counter_ns()
         timing = dict(acquisition_ns=acquired-start, analysis_ns=end-acquired if refresh else 0,
                       capture_analysis_ns=end-start, histogram_updated=refresh)
-        return Shot(full, region, region, received, record, self.fast_metrics, timing)
+        return Shot(full, region, region, received, record, self.fast_metrics if enabled else None, timing)
 
     def save_paused(self, shot, region, roi_view, rotation):
         """Save the frozen stream with its metadata and a fresh analysis of its pixels."""
@@ -241,9 +247,7 @@ class Session:
         if patch.shape[:2] != (region.xywh[3], region.xywh[2]):
             raise ValueError('ROI dimensions differ from the accepted frame')
         roi_end = perf_counter_ns()
-        metrics = analyze_patch(patch, self.args.low, self.args.high)
-        metrics['fov_bw_mean'] = (metrics['bw_mean'] if region.source=='fov' else
-                                  cv2.mean(cv2.cvtColor(full,cv2.COLOR_BGR2GRAY))[0])
+        metrics = self.display_metrics(full, region) if still or self.presentation.get('preview_analysis', True) else None
         end = perf_counter_ns()
         record = deepcopy(record)
         record['tool'] = 'cam-imgcheck.py'

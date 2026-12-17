@@ -3,6 +3,7 @@ import argparse
 import ast
 import codecs
 import fcntl
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import cache
@@ -24,9 +25,10 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-spec = importlib.util.spec_from_file_location('payload', HERE/'sci_payload.py')
-payload = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(payload)
+sys.path.insert(0, str(HERE))
+import sci_payload as payload
+import sci_transaction as transaction
+
 spec = importlib.util.spec_from_file_location('preview_deps', HERE/'preview_deps.py')
 preview_deps = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(preview_deps)
@@ -75,9 +77,8 @@ PREVIEW_TOOLS = ('meson', 'ninja', 'pkg-config', 'c++')
 PREVIEW_LIBS = ('libcamera', 'libexif', 'libjpeg', 'libtiff-4', 'libpng', 'libdrm', 'x11', 'epoxy')
 USB_TOOLS = ('cc', 'pkg-config', 'ffmpeg', 'ffprobe')
 USB_LIBS = ('libavformat', 'libavcodec', 'libavutil')
-FILES = {'.py', '.json', '.csv', '.txt', '.png', '.xml', '.ini'}
+PYTHON_LAYOUT = '1.1.'
 ERRORS = (ValueError, OSError, subprocess.SubprocessError)
-IMGCHECK_ROOT = Path('apps/capture/rpi/cam-imgcheck')
 STANDALONE = frozenset({'spi', 'spi-docs'})
 ACTIVE_PROGRESS = ContextVar('installer_progress', default=None)
 
@@ -144,22 +145,34 @@ def work_directory():
     raise ValueError('no writable RAM filesystem for application staging; set TMPDIR to a writable tmpfs')
 
 
-def source_files():
-    # Cam-imgcheck has its own hash-pinned distribution. Other applications
-    # use the shared source layout without a second copy of that bundle.
-    for base in ('apps', 'shared'):
-        for directory, folders, names in os.walk(ROOT/base):
-            parent = Path(directory)
-            folders[:] = [name for name in folders if name not in ('__pycache__', '.pytest_cache')
-                          and parent/name != ROOT/IMGCHECK_ROOT]
-            for name in [*names, *folders]:
-                path = parent/name
-                if path.suffix.lower() not in FILES:
-                    continue
-                if path.is_symlink():
-                    raise ValueError('source symlink refused: '+str(path))
-                if path.is_file():
-                    yield path
+@cache
+def components():
+    return json.loads((HERE/'payload-components.json').read_bytes(), object_pairs_hook=payload.unique)
+
+
+def component_files(entry):
+    groups = {}
+
+    def visit(name, parents):
+        if name in parents:
+            raise ValueError(f'Circular payload component dependency: {name}')
+        if name in groups:
+            return
+        if name not in components():
+            raise ValueError(f'Unknown payload component: {name}')
+        group = components()[name]
+        for required in group['requires']:
+            visit(required, parents | {name})
+        groups[name] = group['files']
+
+    for name in entry.get('payload_components', ()):
+        visit(name, set())
+    return groups
+
+
+def paths_for(entry):
+    return dict.fromkeys((entry['path'], *entry.get('payload_files', ()), *entry.get('linux_payload_files', ()),
+                          *(path for paths in component_files(entry).values() for path in paths)))
 
 
 def progress(message, *, verbose_only=False):
@@ -177,7 +190,10 @@ class OperationWork:
     def __init__(self, resources):
         self.resources = resources
         self.directory = None
-        self.files = None
+        self.data = {}
+        self.digests = {}
+        self.snapshot_size = 0
+        self.snapshot_limit = None
         self.imports = {}
         self.verified_files = {}
         self.shared = {}
@@ -189,11 +205,30 @@ class OperationWork:
                 prefix='sci-operation-', dir=work_directory())))
         return self.directory
 
-    def source(self):
-        if self.files is None:
-            progress('Checking source files.', verbose_only=True)
-            self.files = snapshot_payload(self.scratch()/'payload')
-        return self.scratch(), self.files
+    def asset(self, path, *, entry=False):
+        if path not in self.data:
+            if self.snapshot_limit is None:
+                memory = Path('/proc/meminfo').read_text()
+                available = re.search(r'^MemAvailable:\s+(\d+)', memory, re.MULTILINE)
+                self.snapshot_limit = min(64 * 2**20, int(available[1]) * 1024 // 8) if available else 16 * 2**20
+            relative = payload.relative(path)
+            if (ROOT / relative).stat().st_size + self.snapshot_size > self.snapshot_limit:
+                raise ValueError('Insufficient memory to stage the source files. Close other programs and retry.')
+            data = payload.contents(ROOT, relative)
+            self.snapshot_size += len(data)
+            if self.snapshot_size > self.snapshot_limit:
+                raise ValueError(f'Source file changed size during staging: {path}')
+            self.data[path] = data
+        data = self.data[path]
+        if entry:
+            header, separator, body = data.partition(b'\n')
+            if not header.startswith(b'#!') or b'python' not in header or not separator:
+                raise ValueError(f'Entry lacks an existing Python shebang: {path}')
+            data = b'#!/usr/bin/env python3\n' + body
+        key = path, entry
+        if key not in self.digests:
+            self.digests[key] = hashlib.sha256(data).hexdigest()
+        return data, self.digests[key]
 
     def verified_dependencies(self, profile):
         key = profile['environment'], profile['interpreter']
@@ -210,14 +245,6 @@ class OperationWork:
         return dict(environment=key[0], exe=key[1], stamp=stamp,
                     imported=[name for name, result in checks.items() if result[0]=='available'])
 
-    def import_report(self, profile, work):
-        data = self.verified_dependencies(profile)
-        if data is None:
-            return
-        fd = os.open(work/'verified-imports.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, 'w') as report:
-            json.dump(data,report)
-
     def remember_files(self, target, profile):
         if profile.get('kind') == 'native' or profile['name'] == 'cam-imgcheck':
             return
@@ -225,25 +252,6 @@ class OperationWork:
         private = {*profile.get('native_executables', []), profile['entry']}
         self.shared.update((digest, release/name) for name, digest in profile['files'].items()
                            if name not in private)
-
-    def shared_manifest(self, profile, work, target):
-        if not self.shared:
-            for name in owned_names(target):
-                if name in (profile['name'], 'cam-preview', 'cam-imgcheck'):
-                    continue
-                try:
-                    existing = owned(target,name)
-                except ERRORS:
-                    # The receipt is only a hint for equivalent files. A
-                    # missing or damaged unselected release cannot block this one.
-                    continue
-                if existing:
-                    self.remember_files(target,existing)
-                    break
-        files = {name: str(self.shared[digest]) for name, digest in profile['files'].items()
-                 if digest in self.shared}
-        if files:
-            (work/'shared-files.json').write_text(json.dumps(files))
 
 
 def science_root(explicit):
@@ -412,99 +420,102 @@ def usb_helpers(src, exe, work):
     return names
 
 
-def snapshot_file(destination, relative):
-    target = destination/relative
-    target.parent.mkdir(parents=True, exist_ok=True)
-    data = payload.contents(ROOT, relative)
-    target.write_bytes(data)
-    return hashlib.sha256(data).hexdigest()
-
-
-def snapshot_payload(destination):
-    files = {}
-    for path in source_files():
-        relative = path.relative_to(ROOT)
-        files[relative.as_posix()] = snapshot_file(destination, relative)
-    return files
-
-
 def build(name, entry, platform, root, work, *, operation=None):
+    operation = operation or OperationWork(ExitStack())
     if name == 'cam-imgcheck':
         profile = payload.read_profile(HERE.parent/'config/cam-imgcheck.json')
-        payload.validate(profile, ROOT/profile['source'])
-        return profile, ROOT
+        for path, digest in profile['files'].items():
+            _, actual = operation.asset(f"{profile['source']}/{path}", entry=path == profile['entry'])
+            if actual != digest:
+                raise ValueError(f'Cam-imgcheck source checksum mismatch: {path}')
+        return profile, operation
     env, exe = runtime(entry, platform, root)
-    if name in STANDALONE:
-        paths = (entry['path'], *entry.get('payload_files', ()))
-        files = {path: snapshot_file(work/'payload', payload.relative(path)) for path in paths}
-        version = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()[:12]
-        profile = dict(name=name, version=entry['version']+'-'+version, source='payload',
-                       category='bin', entry=entry['path'], environment=env, interpreter=exe,
-                       dependencies=[], import_root='scripts/install', verify_imports=[],
-                       version_output=name+' '+entry['version'], files=files)
-        return profile, work
-    if operation is None:
-        source, files = work, snapshot_payload(work/'payload')
-    else:
-        source, files = operation.source()
-    src = source/'payload'
-    path = src/entry['path']
-    data = path.read_bytes()
-    if not data.startswith(b'#!') or b'python' not in data.partition(b'\n')[0]:
-        raise ValueError('entry lacks an existing Python shebang: '+str(path))
-    # Keep entrypoint rewrites, native builds and app-specific assets in a
-    # private copy of the scratch tree.
-    portable = b'#!/usr/bin/env python3\n'+data.partition(b'\n')[2]
-    assets = dict.fromkeys(path for path in entry.get('payload_files', []) if path not in files)
+    files = {path: operation.asset(path, entry=path == entry['path'])[1] for path in paths_for(entry)}
     native = []
-    if portable != data or name == 'vrecorder-usb.py' or assets:
-        if source != work:
-            src = shutil.copytree(src, work/'payload')
-            source = work
-        files = dict(files)
-        if portable != data:
-            (src/entry['path']).write_bytes(portable)
-            files[entry['path']] = hashlib.sha256(portable).hexdigest()
-        for asset in assets:
-            files[asset] = snapshot_file(src, payload.relative(asset))
-        if name == 'vrecorder-usb.py':
-            native = usb_helpers(src, exe, work)
-            for path in (src/'apps/capture/usb/vrecorder/native').iterdir():
-                if path.is_file():
-                    files[str(path.relative_to(src))] = hashlib.sha256(path.read_bytes()).hexdigest()
-    version='1.0.'+hashlib.sha256(json.dumps([files,exe],sort_keys=True).encode()).hexdigest()[:12]
-    p=dict(name=name,version=version,source='payload',category='bin-rpi' if entry['rpi'] else 'bin',
-           entry=entry['path'],environment=env,interpreter=exe,dependencies=entry.get('python',[]),
-           import_root='apps/capture/usb',verify_imports=[],version_output=None,files=files)
-    if native:p['native_executables']=native
-    return p,source
+    if name == 'vrecorder-usb.py':
+        source = work/'payload'
+        native = usb_helpers(source, exe, work)
+        for path in (source/'apps/capture/usb/vrecorder/native').iterdir():
+            if path.is_file():
+                files[str(path.relative_to(source))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    suffix = hashlib.sha256(json.dumps([files, exe], sort_keys=True).encode()).hexdigest()[:12]
+    standalone = name in STANDALONE
+    version = entry['version']+'-'+suffix if standalone else PYTHON_LAYOUT+suffix
+    profile = dict(name=name, version=version, source='payload', category='bin-rpi' if entry['rpi'] else 'bin',
+                   entry=entry['path'], environment=env, interpreter=exe, dependencies=entry.get('python', []),
+                   import_root='scripts/install' if standalone else 'apps/capture/usb', verify_imports=[],
+                   version_output=f"{name} {entry['version']}" if standalone else None, files=files)
+    if native:
+        profile['native_executables'] = native
+        return profile, (operation, source)
+    return profile, operation
+
+
+def stage_python(target, profile, source, stage, operation, work):
+    filenames = profile['files']
+    if isinstance(source, tuple):
+        source, built = source
+    else:
+        built = None
+    if isinstance(source, OperationWork):
+        prefix = profile['source'] + '/' if profile['name'] == 'cam-imgcheck' else ''
+
+        def read(name):
+            if built and (built/name).is_file():
+                data = (built/name).read_bytes()
+                return data, hashlib.sha256(data).hexdigest()
+            return source.asset(prefix + name, entry=name == profile['entry'])
+    else:
+        def read(name):
+            data = payload.contents(source/profile['source'], name)
+            return data, hashlib.sha256(data).hexdigest()
+
+    # Count the worst case, including files that could be linked successfully.
+    estimated = 128 * 1024 + sum(len(read(name)[0]) for name in filenames)
+    if shutil.disk_usage(stage.parent).free < estimated:
+        raise OSError(f'Insufficient storage for {profile["name"]}. Free space on {target} and retry.')
+    owner = target.stat().st_uid
+    stage.mkdir(mode=0o755)
+    native = profile.get('native_executables', ())
+    for name, digest in filenames.items():
+        dst = stage/name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        executable = name == profile['entry'] or name in native
+        if (not executable and (existing := operation.shared.get(digest)) and
+                payload.link_shared(existing, dst, digest, target/'lib', owner, verified=operation.verified_files)):
+            continue
+        data, actual = read(name)
+        if actual != digest:
+            raise ValueError(f'Source checksum mismatch: {name}')
+        if name == profile['entry']:
+            data = b'#!' + profile['interpreter'].encode() + b'\n' + data.partition(b'\n')[2]
+        with dst.open('xb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o755 if executable else 0o644)
+            os.fsync(stream.fileno())
+    imports = operation.verified_dependencies(profile)
+    reuse = bool(imports and set(profile['dependencies']).issubset(imports['imported']))
+    cache = work/'probe-cache'
+    cache.mkdir(exist_ok=True)
+    payload.verify(profile, stage, verified=operation.verified_files, verified_imports=reuse,
+                   cache=cache, capture=True)
+
 
 
 def engine(profile, source, target, action, work):
     specfile=work/'profile.json';specfile.write_text(json.dumps(profile))
     args=['bash',str(HERE/'install_sci_apps.sh'),'--profile',str(specfile),'--source',str(source),'--target',str(target)]
-    if action=='verify':args+=['--verify']
-    elif action=='remove':args+=['--remove','--approve',profile['name']]
-    elif action=='plan':args+=['--plan']
-    elif action=='remove-plan':args+=['--remove-plan']
-    else:args+=['--approve',profile['name']]
-    shared = work/'shared-files.json'
-    if action == 'install' and shared.is_file():
-        args+=['--shared-files',str(shared)]
+    args.append('--'+action)
+    if action == 'remove':
+        args += ['--approve', profile['name']]
     env=dict(os.environ)
     cache = work/'probe-cache'
     cache.mkdir(exist_ok=True)
     env['SCI_APP_PROBE_CACHE'] = str(cache)
     if profile['environment']=='science':env['SCIENCE_APP_PYTHON']=profile['interpreter']
     env.pop('SCI_APP_IMPORT_REPORT_FD', None)
-    proof = work/'verified-imports.json'
-    with ExitStack() as stack:
-        fds = ()
-        if proof.is_file():
-            fd = stack.enter_context(proof.open('rb')).fileno()
-            env['SCI_APP_IMPORT_REPORT_FD'] = str(fd)
-            fds = (fd,)
-        result = subprocess.run(args, capture_output=True, text=True, env=env, pass_fds=fds)
+    result = subprocess.run(args, capture_output=True, text=True, env=env)
     if not result.returncode:
         warnings = (line for line in result.stdout.splitlines() if re.search(r'\bwarning\b', line, re.IGNORECASE))
         for line in dict.fromkeys((*result.stderr.splitlines(), *warnings)):
@@ -522,6 +533,8 @@ def owned_names(target):
         return []
     trust(directory)
     names = {p.stem for p in directory.glob('*.json') if p.name != 'cam-preview-last-error.json'}
+    names.update(path.name[len('.python-'):-len('-transaction')]
+                 for path in directory.glob('.python-*-transaction'))
     if (directory/'.cam-preview-transaction').exists():
         names.add('cam-preview')
     return sorted(names)
@@ -565,7 +578,12 @@ def manager_lock(target, write):
         yield
         return
     for path in (target, target/'lib', statefile(target, 'unused').parent):
-        path.mkdir(mode=0o755, exist_ok=True)
+        try:
+            path.mkdir(mode=0o755)
+        except FileExistsError:
+            pass
+        else:
+            transaction.sync_directory(path.parent)
         trust(path)
     path = statefile(target, 'manager').with_name('manager.lock')
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
@@ -724,7 +742,7 @@ def parse_args():
     preview.add_argument('--with-cam-preview', action='store_true', help='include the optional native Pi preview with --all or --category camera')
     preview.add_argument('--no-cam-preview', action='store_true', help='omit the native Pi preview during installation')
     parser.add_argument('--approve-all', action='store_true', help='authorize removal of all managed applications')
-    parser.add_argument('--repair', action='store_true', help='restore a missing command symlink for one managed app')
+    parser.add_argument('--repair', action='store_true', help='recover one managed application and restore its payload or launcher')
     parser.add_argument('--rebuild', '--reinstall', dest='rebuild', action='store_true',
                         help='compile a fresh replacement for the installed native cam-preview')
     parser.add_argument('--remove-build-deps', action='store_true', help='separate cleanup of attributed native build packages')
@@ -812,6 +830,52 @@ def dependencies(entry, exe, environment, cache, *, build=True, reason='', opera
             _, cache['usb'] = usb_requirements(exe)
         checks.extend(cache['usb'])
     return checks
+
+
+def prime_dependencies(a, names, entries, platform, operation):
+    if len(names) < 4 or a.repair or a.action not in ('install', 'update'):
+        return
+    grouped = {}
+    for name in names:
+        entry = entries.get(name)
+        if not entry or entry.get('native') or not supported(entry, platform):
+            continue
+        root = a.science_root
+        if platform == 'ubuntu' and not root and entry.get('runtime') != 'system':
+            try:
+                previous = owned(a.target, name) if a.action == 'update' else None
+                root = (Path(previous['interpreter']).parents[3] if previous and previous.get('environment') == 'science'
+                        else science_root(root))
+            except ERRORS:
+                continue
+        env, exe = runtime(entry, platform, root)
+        if not exe:
+            continue
+        try:
+            stamp = payload.interpreter_stamp(exe)
+        except OSError:
+            continue
+        if exe not in grouped:
+            grouped[exe] = env, stamp, {}
+        grouped[exe][2].update(dict.fromkeys((*entry.get('python', ()), *entry.get('optional_python', ()))))
+    if not grouped:
+        return
+    base = operation.scratch()
+
+    def load(exe, env, stamp, modules):
+        with tempfile.TemporaryDirectory(prefix='sci-probe-', dir=base) as directory:
+            result = payload.python_checks(env, exe, tuple(modules), Path(directory))
+        if result[0][1] == 'available':
+            return (env, exe), (stamp, {name: (status, value) for name, status, value in result})
+        return None
+
+    with ThreadPoolExecutor(max_workers=min(3, len(grouped))) as pool:
+        pending = [pool.submit(load, exe, env, stamp, modules) for exe, (env, stamp, modules) in grouped.items()
+                   if operation.imports.get((env, exe), (None,))[0] != stamp]
+        for task in pending:
+            if result := task.result():
+                key, checks = result
+                operation.imports[key] = checks
 
 
 def describe(target, profile, entry, platform, root):
@@ -927,7 +991,8 @@ def lifecycle_row(report, row):
     if row.get('native_build'):
         details.append('Native build: ' + ', '.join(row['native_build']['tools']))
     return dict(name=row['name'], before=installed, after=target, action=result,
-                warnings=messages, details=details)
+                warnings=messages, details=details, reason=info.get('change_reason'),
+                shared_components=info.get('shared_components', ()))
 
 
 def display(report, *, verbose=False):
@@ -992,13 +1057,13 @@ def display(report, *, verbose=False):
     print('Elapsed time: '+elapsed(report['elapsed_seconds']))
 
 
-def run(a, entries, platform, *, plan):
+def run(a, entries, platform, *, plan, operation=None):
     started = time.monotonic()
     reporter = output.Progress(verbose=getattr(a, 'verbose', False), json_output=getattr(a, 'json', False))
     token = ACTIVE_PROGRESS.set(reporter)
     try:
         with ExitStack() as resources:
-            report, result = run_selection(a, entries, platform, plan, OperationWork(resources))
+            report, result = run_selection(a, entries, platform, plan, operation or OperationWork(resources))
     finally:
         reporter.clear()
         ACTIVE_PROGRESS.reset(token)
@@ -1029,20 +1094,9 @@ def run_selection(a, entries, platform, plan, operation):
     sizes = None
     if plan and a.action == 'install' and not a.repair:
         try:
-            generic_names = [name for name in names if name in entries
-                             and name not in STANDALONE and name != 'cam-imgcheck'
-                             and not entries[name].get('native')]
-            shared = ({path.relative_to(ROOT).as_posix(): path.stat().st_size for path in source_files()}
-                      if generic_names else {})
-            generic = sum(shared.values())
-            sizes = 0
-            for name in generic_names:
-                assets = set(entries[name].get('payload_files', ())).difference(shared)
-                sizes += generic + sum((ROOT/payload.relative(asset)).stat().st_size for asset in assets)
-            for name in STANDALONE.intersection(names):
-                entry = entries[name]
-                sizes += sum((ROOT/payload.relative(path)).stat().st_size
-                             for path in (entry['path'], *entry.get('payload_files', ())))
+            sizes = sum((ROOT/payload.relative(path)).stat().st_size
+                        for name in names if name in entries and name != 'cam-imgcheck'
+                        and not entries[name].get('native') for path in paths_for(entries[name]))
             if 'cam-imgcheck' in names:
                 pilot = json.loads((HERE.parent/'config/cam-imgcheck.json').read_text())
                 sizes += sum((ROOT/pilot['source']/name).stat().st_size for name in pilot['files'])
@@ -1052,6 +1106,7 @@ def run_selection(a, entries, platform, plan, operation):
     report['known_payload_bytes'] = sizes
     rows = report['applications']
     cache = {}
+    prime_dependencies(a, names, entries, platform, operation)
     for index, name in enumerate(names,1):
         if reporter:
             reporter.update(f'[{index}/{len(names)}] {name}')
@@ -1064,11 +1119,22 @@ def run_selection(a, entries, platform, plan, operation):
         try:
             entry = entries.get(name)
             version['target'] = entry.get('version') if entry else None
+            journal_path = transaction.Transaction.path(a.target, name)
+            recovered = False
+            if os.path.lexists(journal_path):
+                if plan or a.action == 'diagnose':
+                    row.update(managed=name in managed, status='READY' if plan else 'FAIL',
+                               reason='Interrupted installation. Repeat the update or run --repair.')
+                    version['operation'] = 'Repair'
+                    continue
+                with transaction.prefix_lock(a.target):
+                    transaction.Transaction(a.target, name).recover()
+                recovered = True
             record = owned(a.target, name, record=True)
             old = record['profile'] if record else None
             version.update(before=application_version(record, entry), present=bool(old),
                            old_payload=old['version'] if old else None)
-            if (a.action == 'update' or getattr(a,'rebuild',False)) and not old and name not in additions:
+            if (a.action == 'update' or getattr(a,'rebuild',False)) and not old and name not in additions and not recovered:
                 raise ValueError('no managed installation; use install to select a new application')
             if old and name in RETIRED_COMMANDS and a.action in ("install", "update"):
                 removal = argparse.Namespace(**{**vars(a), "action": "remove"})
@@ -1085,9 +1151,9 @@ def run_selection(a, entries, platform, plan, operation):
                 raise ValueError('managed release has no supported update in this source')
             root, reason = a.science_root, ''
             if (platform == 'ubuntu' and a.action in ('install','update') and not entry['rpi']
-                    and not a.repair and entry.get('runtime') != 'system'):
+                    and entry.get('runtime') != 'system'):
                 try:
-                    root = (Path(old['interpreter']).parents[3] if a.action == 'update' and not root
+                    root = (Path(old['interpreter']).parents[3] if (a.action == 'update' or a.repair) and not root
                             and old and old.get('environment') == 'science' else science_root(root))
                     if not root.is_absolute() or root != root.resolve() or not (root/'envs/science/conda-meta').is_dir():
                         raise ValueError(f'{root} does not contain an existing science environment')
@@ -1130,9 +1196,6 @@ def run_selection(a, entries, platform, plan, operation):
                 raise dependency_error(missing)
             if entry.get('native'):
                 result = native_component(a, platform, version=version)
-            elif a.repair:
-                version.update(operation='Repair', target=version['before'], target_payload=version['old_payload'])
-                result = repair_link(a.target, old, plan)
             else:
                 result = python_component(a,name,{name:entry},platform,root,operation=operation)
             if name == 'spi-docs' and not plan:
@@ -1140,7 +1203,7 @@ def run_selection(a, entries, platform, plan, operation):
                     desktop.sync_linux(a.target, install=True, trust=trust)
             if result == 'SKIPPED':
                 row['reason'] = 'verified existing installation outside the ownership registry'
-            if result in ('INSTALLED','UPDATED'):
+            if result in ('INSTALLED', 'UPDATED', 'REPAIRED'):
                 if current_record := owned(a.target, name, record=True):
                     current = current_record['profile']
                     row.update(managed=True,installed_version=current['version'])
@@ -1150,7 +1213,13 @@ def run_selection(a, entries, platform, plan, operation):
                     operation.remember_files(a.target,current)
             elif result == 'KEEP' and old:
                 operation.remember_files(a.target,old)
+            if recovered and result == 'KEEP':
+                result = 'REPAIRED'
             row.update(status=result or 'PASS')
+            if version.get('change_reason'):
+                row['change_reason'] = version['change_reason']
+            if version.get('shared_components'):
+                row['shared_components'] = version['shared_components']
         except ERRORS as exc:
             reason = str(exc).strip()
             status = 'FAIL'
@@ -1220,6 +1289,7 @@ def main():
         unknown -= set(owned_names(a.target))
     if unknown:
         parser.error('unknown application: '+', '.join(sorted(unknown)))
+    confirmed_plan = False
     if not (a.app or a.all or a.category):
         if a.json or not (sys.stdin.isatty() and sys.stdout.isatty()):
             parser.error(f'select --all, --category or --app NAME; argumentless {a.action} requires a terminal')
@@ -1247,6 +1317,7 @@ def main():
                     return 0
                 choice.plan = False
                 a = choice
+                confirmed_plan = True
                 started = time.monotonic()
                 break
         except (EOFError,KeyboardInterrupt):
@@ -1256,8 +1327,18 @@ def main():
     write = not plan and a.action != 'diagnose' and (a.action == 'install' or bool(owned_names(a.target)))
     if write:
         require_write_access(a.target)
-    with manager_lock(a.target, write):
-        report, result = run(a,entries,platform,plan=plan)
+    with manager_lock(a.target, write), ExitStack() as resources:
+        operation = OperationWork(resources)
+        if a.action == 'update' and not plan and not confirmed_plan:
+            report, result = run(a, entries, platform, plan=True, operation=operation)
+            changes = any(row['status'] != 'KEEP' for row in report['applications'] if row['selected'])
+            if changes or result:
+                display(report, verbose=a.verbose)
+                report, result = run(a, entries, platform, plan=False, operation=operation)
+            else:
+                report.update(plan=False, _suite_after=installed_suite(a.target))
+        else:
+            report, result = run(a, entries, platform, plan=plan, operation=operation)
     report['elapsed_seconds'] = time.monotonic() - started
     if a.json:
         print(json.dumps({key: value for key, value in report.items() if not key.startswith('_')}, indent=2))
@@ -1285,16 +1366,14 @@ def repair_link(target, profile, plan):
     command.parent.mkdir(mode=0o755,exist_ok=True)
     trust(command.parent)
     command.symlink_to(link)
+    transaction.sync_directory(command.parent)
     return 'REPAIRED'
 
 
 def check_python(target, profile, work, operation, *, checks=False):
-    # The lower-level installer serializes publication on this same directory.
-    fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fcntl.flock(fd,fcntl.LOCK_SH)
-        command, _ = check_command(target,profile)
-        runtime = release_path(target,profile)
+    with transaction.prefix_lock(target, shared=True):
+        command, _ = check_command(target, profile)
+        runtime = release_path(target, profile)
         if runtime.stat().st_uid != target.stat().st_uid:
             raise ValueError('payload ownership differs from the installation prefix')
         verified = operation.verified_files if operation else None
@@ -1303,96 +1382,125 @@ def check_python(target, profile, work, operation, *, checks=False):
             imported = bool(imports and set(profile['dependencies']).issubset(imports['imported']))
             cache_path = work/'probe-cache'
             cache_path.mkdir(exist_ok=True)
-            payload.verify(profile,runtime,command,verified=verified,verified_imports=imported,
-                           cache=cache_path,capture=True)
+            payload.verify(profile, runtime, command, verified=verified, verified_imports=imported,
+                           cache=cache_path, capture=True)
         else:
-            payload.validate(profile,runtime,installed=True,verified=verified)
-    finally:
-        os.close(fd)
+            payload.validate(profile, runtime, installed=True, verified=verified)
+
+
+def change_reason(operation, entry, old, new, restoring):
+    version = operation.version
+    version['target_payload'] = new['version']
+    if restoring:
+        version.update(operation='Repair', change_reason='Restore the managed payload or launcher')
+        return
+    if old is None:
+        return
+    changed = {path for path, digest in new['files'].items() if old['files'].get(path) != digest}
+    groups = component_files(entry)
+    shared = {name for name, paths in groups.items() if changed.intersection(paths)}
+    version['shared_components'] = sorted(shared)
+    if old['version'].startswith('1.0.') and new['version'].startswith(PYTHON_LAYOUT):
+        version['migration'] = True
+        if old['files'].get(new['entry']) == new['files'][new['entry']] and version.get('before') == version.get('target'):
+            version.update(operation='Migrate layout', change_reason='Install the smaller application manifest')
+            return
+    if new['entry'] in changed or version.get('before') != version.get('target'):
+        version['change_reason'] = 'Application code or version changed'
+    elif shared:
+        version.update(operation='Shared components', change_reason=', '.join(sorted(shared)).replace('-', ' '))
+    elif old['interpreter'] != new['interpreter'] or old['dependencies'] != new['dependencies']:
+        version['change_reason'] = 'Python runtime or requirements changed'
+    else:
+        version['change_reason'] = 'Packaged files changed'
 
 
 def python_component(a, name, entries, platform, root, *, verify_runtime=True, operation=None):
-    old = owned(a.target,name)
-    parent = operation.scratch() if operation else work_directory()
-    with tempfile.TemporaryDirectory(prefix='sci-apps-',dir=parent) as tmp:
-        work = Path(tmp)
-        if a.action in ('diagnose','remove'):
+    previous = owned(a.target, name, record=True)
+    old = previous['profile'] if previous else None
+    repair = getattr(a, 'repair', False)
+    entry = entries.get(name, {})
+    with ExitStack() as resources:
+        operation = operation or OperationWork(resources)
+        work = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix='sci-apps-', dir=operation.scratch())))
+        if a.action in ('diagnose', 'remove'):
             if old is None:
                 if name == 'cam-imgcheck' and a.action == 'diagnose':
                     pilot = json.loads((HERE.parent/'config/cam-imgcheck.json').read_text())
-                    engine(pilot,ROOT,a.target,'verify',work)
+                    engine(pilot, ROOT, a.target, 'verify', work)
                     return 'SKIPPED'
                 raise ValueError('not managed by this installer: '+name)
-            check_python(a.target,old,work,operation,checks=a.action == 'diagnose' and verify_runtime)
+            check_python(a.target, old, work, operation, checks=a.action == 'diagnose' and verify_runtime)
             if a.action == 'remove' and not a.plan:
                 if name == 'spi-docs':
                     desktop.sync_linux(a.target, install=False, trust=trust)
                 try:
-                    engine(old,ROOT,a.target,'remove',work)
+                    engine(old, ROOT, a.target, 'remove', work)
                 except BaseException:
                     if name == 'spi-docs':
                         desktop.sync_linux(a.target, install=True, trust=trust)
                     raise
-                statefile(a.target,name).unlink()
+                statefile(a.target, name).unlink()
                 return 'REMOVED'
             return 'PASS' if a.action == 'diagnose' else 'READY'
-        if name == 'vrecorder-usb.py' and not old and os.path.lexists(a.target/'bin'/name):
-            raise ValueError('unmanaged command already exists: '+str(a.target/'bin'/name))
+        if repair and old is None:
+            raise ValueError('repair requires an existing ownership record or transaction')
+        restoring = False
+        if old:
+            if repair:
+                try:
+                    result = repair_link(a.target, old, a.plan)
+                    version = application_version(previous, entry)
+                    operation.version.update(operation='Repair', target=version, target_payload=old['version'])
+                    return result
+                except (OSError, ValueError):
+                    if entry.get('path') is None or not supported(entry, platform):
+                        raise ValueError('Reinstall from a source containing a supported release of this application.') from None
+            try:
+                check_python(a.target, old, work, operation)
+                operation.remember_files(a.target, old)
+            except (OSError, ValueError):
+                if a.action != 'update' and not repair:
+                    raise
+                check_command(a.target, old, allow_absent=True)
+                runtime_path = release_path(a.target, old)
+                if os.path.lexists(runtime_path):
+                    transaction.check_owned_tree(runtime_path, old, a.target.stat().st_uid)
+                restoring = True
         if name == 'vrecorder-usb.py' and a.plan:
-            if old:
-                check_python(a.target,old,work,operation)
-                if operation:
-                    operation.version['operation'] = 'Check at apply'
+            operation.version['operation'] = 'Check at apply'
             return 'READY'
-        new, source = (build(name, entries[name], platform, root, work, operation=operation)
-                       if operation is not None else build(name, entries[name], platform, root, work))
+        new, source = build(name, entry, platform, root, work, operation=operation)
         payload.validate_profile(new)
-        if operation:
-            operation.version['target_payload'] = new['version']
-        if old is not None:
-            if old == new:
-                check_python(a.target,old,work,operation,checks=True)
-                return 'KEEP'
-            check_python(a.target,old,work,operation)
-            if a.action != 'update':
-                raise ValueError('different installed release; use update')
-            payload.validate(new,source/new['source'])
-            release = release_path(a.target,new)
-            if release != release_path(a.target,old) and (release.exists() or release.is_symlink()):
-                raise ValueError('new release path already exists: '+str(release))
-        else:
+        operation.version['target_payload'] = new['version']
+        if old == new and not restoring:
+            return 'KEEP'
+        if old and not (a.action == 'update' or repair):
+            raise ValueError('different installed release; use update')
+        if not old:
             command = a.target/new['category']/name
-            if os.path.lexists(command) or os.path.lexists(release_path(a.target, new)):
-                if operation:
-                    operation.import_report(new, work)
-                engine(new,source,a.target,'plan',work)
+            runtime_path = release_path(a.target, new)
+            if os.path.lexists(command) or os.path.lexists(runtime_path):
+                checked, _ = check_command(a.target, new)
+                payload.verify(new, runtime_path, checked, capture=True)
                 return 'SKIPPED'
+        elif release_path(a.target, new) != release_path(a.target, old) and os.path.lexists(release_path(a.target, new)):
+            raise ValueError('new release path already exists; preserve it and check installer diagnostics')
+        change_reason(operation, entry, old, new, restoring or repair)
         if a.plan:
             return 'READY'
-        if operation:
-            operation.import_report(new, work)
-            if name != 'cam-imgcheck':
-                operation.shared_manifest(new,work,a.target)
         progress(f'Deploying {name}.', verbose_only=True)
-        backup = work/'rollback'
-        backup.mkdir()
-        if old:
-            cached = backup/old['source']
-            shutil.copytree(release_path(a.target,old),cached)
-            entry = cached/old['entry']
-            data = entry.read_bytes()
-            entry.write_bytes(b'#!/usr/bin/env python3\n'+data.partition(b'\n')[2])
-            engine(old,ROOT,a.target,'remove',work)
-        try:
-            engine(new,source,a.target,'install',work)
-            save(a.target, new, application_version=entries[name].get('version'))
-        except BaseException:
-            if (a.target/new['category']/name).is_symlink():
-                engine(new,source,a.target,'remove',work)
-            if old:
-                engine(old,backup,a.target,'install',work)
-            raise
-        return 'UPDATED' if old else 'INSTALLED'
+        with transaction.prefix_lock(a.target):
+            for path in (a.target, a.target/'lib', statefile(a.target, name).parent):
+                if not path.exists():
+                    path.mkdir(mode=0o755)
+                    transaction.sync_directory(path.parent)
+                trust(path)
+            journal = transaction.Transaction(a.target, name)
+            journal.start(previous, new, entry.get('version'),
+                          lambda stage: stage_python(a.target, new, source, stage, operation, work))
+        return 'REPAIRED' if restoring or repair else 'UPDATED' if old else 'INSTALLED'
+
 
 class NativeRebuildRequired(ValueError):
     """The owned binary or its camera stack needs a target rebuild."""
@@ -1893,3 +2001,6 @@ if __name__=='__main__':
         progress('ERROR: '+str(exc))
         progress('Elapsed time: '+elapsed(time.monotonic() - started))
         sys.exit(1)
+    except KeyboardInterrupt:
+        progress('Interrupted. Repeat the update or run 01-install.sh --app NAME --repair if needed.')
+        sys.exit(130)

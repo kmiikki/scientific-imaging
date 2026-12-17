@@ -202,7 +202,7 @@ class SharpnessHistoryTests(unittest.TestCase):
             with patch.object(gui, 'render', side_effect=observe), patch.object(cv2, 'namedWindow'), \
                     patch.object(cv2, 'setMouseCallback'), patch.object(cv2, 'imshow'), \
                     patch.object(cv2, 'getWindowProperty', return_value=1), \
-                    patch.object(cv2, 'waitKey', side_effect=next_key), patch.object(cv2, 'destroyWindow'):
+                    patch.object(cv2, 'waitKeyEx', side_effect=next_key), patch.object(cv2, 'destroyWindow'):
                 gui.run_gui(session)
             self.assertIsNone(step)
 

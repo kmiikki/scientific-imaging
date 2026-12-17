@@ -29,7 +29,7 @@ from camera_shared.preview_panel import (
     CameraPreviewWindow, Information, desktop_geometry, image_state, layout_for, number, roi_shortcut,
 )
 from camera_shared.terminal_output import add_output_arguments, configure_pi_logging, resolve_output_level
-VERSION = '1.1.2'
+VERSION = '1.1.3'
 DISPLAY_LIMIT = (1100, 800)
 VIEW_KEYS = (('P', 'Freeze'), ('R', 'Rotate'), ('Z', 'Zoom'), ('G', 'Gray'), ('I', 'Inverse'))
 GENERAL_KEYS = (('T', 'Text'), ('F', 'Fullscreen'), ('Q / Esc', 'Quit'))
@@ -177,15 +177,15 @@ def choose_camera(cameras,args):
     return rc._select_camera(cameras,index=args.camera,device=args.device,camera_number=args.camera_number)
 
 
-def menu_command(key,controls,af_supported,previous_focus,input_fn=input):
+def menu_command(key, controls, af_supported, previous_focus, input_fn=input, *, requested=None, actual=None):
     """Terminal parsing only; no camera calls, suitable for a separate UI thread."""
-    def ask(prompt,parse):
+    def ask(prompt, parse, default=None):
         while True:
             raw=input_fn(prompt).strip()
             if raw.lower() in ('cancel','q'):
                 return None
             try:
-                return parse(raw)
+                return parse(raw or default) if default is not None else parse(raw)
             except (ValueError,RuntimeError,TypeError,argparse.ArgumentTypeError) as exc:
                 print('Invalid input:',exc)
     def choice(options):
@@ -237,23 +237,27 @@ def menu_command(key,controls,af_supported,previous_focus,input_fn=input):
             if blue is None:
                 return None
         return ('wb',(mode=='auto',red,blue))
-    mode=ask('Exposure [auto/manual/cancel]: ',choice(('auto','manual')))
-    if mode is None:
+    exposure = key == 'e'
+    name = 'ExposureTime' if exposure else 'AnalogueGain'
+    scale = 1000 if exposure else 1
+    unit = ' ms' if exposure else 'x'
+    current = (requested or {}).get(name, {}).get('value')
+    observed = (actual or {}).get(name)
+    default = format(current / scale, 'g') if current is not None else 'auto'
+    readback = f', actual {observed / scale:g}{unit}' if rc._finite(observed) else ''
+    label = 'Exposure (ms; 0=auto)' if exposure else 'Analogue gain (multiplier or auto)'
+    value = ask(f'{label} [{default}]{readback}, or cancel: ',
+                lambda text: 'auto' if text.lower() == 'auto' or (exposure and text == '0')
+                else number(name, scale)(text), default)
+    if value is None:
         return None
-    exposure=None
-    if mode=='manual':
-        exposure=ask('Exposure ms: ',number('ExposureTime',1000))
-        if exposure is None:
-            return None
-    gain=ask('Analogue gain (auto or multiplier): ',lambda s:'auto' if s.lower()=='auto' else number('AnalogueGain')(s))
-    if gain is None:
-        return None
-    return ('exposure',(exposure,None if gain=='auto' else gain))
+    return ('exposure' if exposure else 'gain', (None if value == 'auto' else value,))
 
 
 def preview_keys(distinct_roi, autofocus):
     focus = (('A', 'Focus'),) if autofocus else ()
-    return (roi_shortcut(distinct_roi), *VIEW_KEYS, ('E', 'Exposure / gain'), ('+ / -', 'Exposure step'),
+    return (roi_shortcut(distinct_roi), *VIEW_KEYS, ('E', 'Exposure'), ('B', 'Analogue gain'),
+            ('+ / -', 'Exposure step'),
             ('0', 'Auto exposure'), ('W', 'White balance'), *focus, *GENERAL_KEYS)
 
 
@@ -411,7 +415,8 @@ def run(args,*,factory=None,cameras=None,window_factory=CameraPreviewWindow):
                 try:
                     print('Enter settings in the terminal; live preview continues. Then return focus to the preview window.')
                     while not closing.is_set():
-                        command=menu_command(key,cap.controls,cap.af_supported,cap.last_confirmed_focus,terminal_input)
+                        command = menu_command(key, cap.controls, cap.af_supported, cap.last_confirmed_focus,
+                                               terminal_input, requested=cap.requested_controls(), actual=cap.metadata)
                         if command is None or closing.is_set():
                             break
                         name,values=command
@@ -494,12 +499,12 @@ def run(args,*,factory=None,cameras=None,window_factory=CameraPreviewWindow):
             key=cv2.waitKey(1)&0xff
             if window.is_closed() or key in (27,ord('q'),ord('Q')):
                 break
-            if key in (ord('a'),ord('A'),ord('w'),ord('W'),ord('e'),ord('E')):
+            if key != 255 and chr(key).lower() in ('a', 'w', 'e', 'b'):
                 letter=chr(key).lower()
                 if letter=='a' and not cap.af_supported:
                     print('Camera has no AF controls')
                 elif not sys.stdin.isatty():
-                    print('A/W/E menus require an interactive terminal')
+                    print('A/W/E/B menus require an interactive terminal')
                 elif menu_thread is None or not menu_thread.is_alive():
                     menu_thread=open_menu(letter)
                 else:
@@ -507,7 +512,7 @@ def run(args,*,factory=None,cameras=None,window_factory=CameraPreviewWindow):
             elif key in (ord('+'),ord('='),ord('-'),ord('_')):
                 cap.submit('step',1 if key in (ord('+'),ord('=')) else -1)
             elif key==ord('0'):
-                cap.submit('exposure',None,cap.fixed_gain)
+                cap.submit('exposure', None)
             elif key in (ord('r'),ord('R')):
                 view.rotate=(view.rotate+90)%360
             elif key in (ord('g'),ord('G')):

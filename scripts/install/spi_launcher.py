@@ -13,7 +13,7 @@ import subprocess
 import sys
 import textwrap
 
-VERSION = "1.2.6"
+VERSION = "1.2.7"
 MANAGER = "scientific-imaging-apps-v1"
 IDENT = r"[a-zA-Z0-9_][a-zA-Z0-9._-]*"
 HERE = Path(__file__).resolve().parent
@@ -331,13 +331,36 @@ def main(argv=None):
     lib = HERE.parents[2]
     target = lib.parent if lib.name == "lib" and HERE.parents[1].name.startswith("spi-") else Path("/opt/sci")
     parser.add_argument("--target", type=Path, default=target, help="managed installation prefix")
+    parser.add_argument("--desktop", action="store_true", help=argparse.SUPPRESS)
     add_arguments(parser)
     args = parser.parse_args(argv)
+    if args.desktop:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.error('the desktop workflow requires an interactive terminal')
+        if any((args.cwd, args.list, args.search is not None, args.info, args.launcher_action)):
+            parser.error('the desktop workflow does not accept application arguments')
+        # The installed command also runs with Python's isolated search path.
+        sys.path.insert(0, str(HERE))
+        from spi_experiment import start
+        return start(args.target, working_directory)
 
     def run(name, command, arguments, cwd):
         return subprocess.run(command, cwd=cwd).returncode
 
-    return dispatch(args, lambda: linux_applications(args.target, linux_platform()), run)
+    def discover():
+        import fcntl
+
+        platform = linux_platform()
+        if not args.target.parent.exists():
+            return linux_applications(args.target, platform)
+        fd = os.open(args.target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            return linux_applications(args.target, platform)
+        finally:
+            os.close(fd)
+
+    return dispatch(args, discover, run)
 
 
 if __name__ == "__main__":

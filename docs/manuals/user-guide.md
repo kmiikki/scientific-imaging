@@ -21,7 +21,7 @@ The supported mode list is specific to the attached device and API. Installer av
 
 ## Linux installation
 
-Start in a reviewed copy of the Scientific Imaging 1.2.6 source. Provision the documented Python environments before installing. Raspberry Pi OS uses the laboratory Python setup for general tools and the camera environment for CSI tools. On Ubuntu, point the installer to the existing root containing `envs/science` with `--science-root PATH`. Use the same prefix and environment when planning and applying.
+Start in a reviewed copy of the Scientific Imaging 1.2.7 source. Provision the documented Python environments before installing. Raspberry Pi OS uses the laboratory Python setup for general tools and the camera environment for CSI tools. On Ubuntu, point the installer to the existing root containing `envs/science` with `--science-root PATH`. Use the same prefix and environment when planning and applying.
 
 ```sh
 ./install.sh
@@ -38,7 +38,7 @@ The update plan lists changes with their application versions and counts unchang
 
 ## Windows installation
 
-In PowerShell from the extracted 1.2.6 package, use the existing Scientific Python `science` environment. The default install belongs to your user account.
+In PowerShell from the extracted 1.2.7 package, use the existing Scientific Python `science` environment. The default install belongs to your user account.
 
 ```powershell
 $installer = (Resolve-Path .\scripts\install\windows\spi.ps1).Path
@@ -72,6 +72,15 @@ spi-docs color
 
 Under SSH or without a desktop viewer, `spi-docs` prints the installed local PDF path. On Windows use the installed `spi-docs.ps1` or `spi.ps1 menu run spi-docs manual`.
 
+## Use the Raspberry Pi desktop
+
+From the extracted source, run `bash scripts/install/05-desktop.sh` as the desktop user. The optional setup adds Scientific Imaging, Scientific Imaging User Guide, and Scientific Imaging Color Calibration Guide to your configured desktop. Both guides open directly from the installed offline documentation.
+
+1. Open the Scientific Imaging shortcut and select or create an experiment directory.
+2. For a new experiment, confirm the proposed name such as `2026-12-17-HQ-camera-test` under `~/data`. Edit the description to change the stem. An empty directory can be reused with confirmation. For a non-empty directory, choose explicitly whether to reuse it, edit the description, or create a numbered directory beginning with `-02`.
+3. In the interactive terminal, use `mkdir` and `cd` to navigate to the measurement subdirectory. Run `spi` or an individual application there.
+4. After the application or `spi` exits, use the same terminal for the next measurement or analysis. Starting `spi` in an existing shell opens its usual menu.
+
 ## Keep configuration beside the experiment
 
 Create a dedicated directory for the experiment and a separate output directory for each run. Tools that implement inheritance search for resources such as `rpicam.json`, `usbcam.json`, `camera.json`, `video.json`, and `roi.json` in the working directory and nearby parent directories. The filenames and precedence vary by application. Explicit CLI values override inherited settings where supported. Use an explicit configuration path for unattended jobs and save the resolved configuration with the experiment. Keep originals, reference images, and processed outputs in separate locations. Record the suite and application versions, source commit or archive checksum, and installed payload ID from diagnostics.
@@ -81,7 +90,7 @@ Create a dedicated directory for the experiment and a separate output directory 
 ## Raspberry Pi CSI workflow
 
 1. Attach the supported CSI camera, use a single application at a time, and list the cameras and sensor modes. Pick the actual Picamera2 index or stable camera ID.
-2. Run `campreview-rpi.py` or `cam-imgcheck`. Choose source mode, resolution, crop, rotation, and display conditions. CamPreview RPi shows sensor readbacks alongside requested or configured values. Use E and W for the terminal exposure and white-balance menus. Measure exposure with `autoexp-rpi.py` if needed. Avoid clipping the reference target and movement during the exposure.
+2. Run `campreview-rpi.py` or `cam-imgcheck`. Choose source mode, resolution, crop, rotation, and display conditions. CamPreview RPi shows sensor readbacks alongside requested or configured values. Use E for exposure, B for analogue gain, and W for white balance. Enter accepts the shown exposure or gain default. Type `cancel` to keep the current setting. Measure exposure with `autoexp-rpi.py` if needed. Avoid clipping the reference target and movement during the exposure.
 3. Use `awbgains-rpi.py` to measure red and blue gains with a neutral target. Apply both gains to the capture tool when locking white balance. The companion Color Calibration Guide covers calibration and verification.
 4. Save the settings, focus and validate the ROI, and make a short still or timelapse pilot. Compare the output geometry and per-frame metadata with the intended conditions.
 
@@ -114,7 +123,7 @@ Gain units and exposure support depend on the USB camera and backend. UVC still 
 
 # 4. Focus, compose, and select an ROI
 
-Use fixed lighting, exposure, and gain and choose a textured stationary target. Run `cam-imgcheck` with a Raspberry Pi CSI camera and select LIVE FAST for a responsive lores preview or LIVE VERIFIED for main-stream inspection. Keep the stream and target fixed when comparing sharpness. Enter or Space requests a verified still for review, S saves in the applicable mode, L returns to live, and P holds or resumes the live display. F runs a single autofocus cycle on supported cameras. Press ? for the grouped keyboard help. To select a manual ROI, drag from inside the image in LIVE or PAUSED and release to apply the outline. The display preserves the configured aspect ratio, including after rotation. A paused lores save has lores dimensions. Capture a settled main still for full-resolution inspection.
+Use fixed lighting, exposure, and gain and choose a textured stationary target. Run `cam-imgcheck` with a Raspberry Pi CSI camera and select LIVE FAST for a responsive lores preview or LIVE VERIFIED for main-stream inspection. Keep the stream and target fixed when comparing sharpness. Enter or Space requests a verified still for review, S saves in the applicable mode, L returns to live, and P holds or resumes the live display. F runs a single autofocus cycle on supported cameras. Press ? for the grouped keyboard help. Use Tab and Shift+Tab if the in-image help has more than one page. To select a manual ROI, drag from inside the image in LIVE or PAUSED and release to apply the outline. The display preserves the configured aspect ratio, including after rotation. A paused lores save has lores dimensions. Capture a settled main still for full-resolution inspection.
 
 ```sh
 cam-imgcheck --camera 0 --sharpness-history --sharpness-seconds 60
@@ -143,7 +152,7 @@ camera-rpi.py --camera 0 --once --format png --output-dir ./still
 camera-usb.py --help
 ```
 
-For a Pi manual shot, add the measured `--exposure`, `--gain`, `--rgain`, and `--bgain` values and verify the resulting metadata against the request. Use `--roi FILE` where supported, or capture full fields and crop offline with `roi-crop.py`. On USB use the controls exposed by your backend and inspect the first output. Image metadata can include attribution, timestamp, and camera settings when available from the same request. Provide the project-approved artist and copyright details before saving. Keep the capture resolution distinct from the on-screen preview dimensions. [Still camera guidance](repo:apps/capture/rpi/rpi_still/README.md)
+Camera RPi uses . (dot) for 20 ms and 0 for automatic exposure. When you capture with the live window open, the brief capture preview and saved still come from the same sensor request. They may differ slightly due to scaling or stream processing. Inspect frame-specific readback while automatic exposure or white balance is adjusting. For a Pi manual shot, add the measured `--exposure`, `--gain`, `--rgain`, and `--bgain` values and verify the resulting metadata against the request. Use `--roi FILE` where supported, or capture full fields and crop offline with `roi-crop.py`. On USB use the controls exposed by your backend and inspect the first output. Image metadata can include attribution, timestamp, and camera settings when available from the same request. Provide the project-approved artist and copyright details before saving. Keep the capture resolution distinct from the on-screen preview dimensions. [Still camera guidance](repo:apps/capture/rpi/rpi_still/README.md)
 
 # 6. Run timelapse and motion-triggered acquisition
 

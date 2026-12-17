@@ -37,7 +37,7 @@ class SharpnessHistory:
             return
 
         use_analysis = self.scope == 'active' or region.source == 'fov'
-        if use_analysis and (shot.region != region or not shot.timing.get('histogram_updated', True)):
+        if use_analysis and (shot.region != region or shot.metrics is None or not shot.timing.get('histogram_updated', True)):
             return
         self.attempt_ns = now_ns
         if use_analysis:

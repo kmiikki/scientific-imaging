@@ -3,7 +3,6 @@
 Only the stream configuration/array selection is adapted. Control readback,
 request freshness, timeout cleanup and AF recovery remain the ROI implementation.
 """
-from copy import deepcopy
 from datetime import datetime
 import json
 import math
@@ -12,14 +11,20 @@ from rpi_still_deps import roi_camera as rc
 
 
 class _Request:
-    def __init__(self, request, stream):
-        self.request, self.stream = request, stream
+    def __init__(self, request, camera):
+        self.request, self.camera = request, camera
 
     def get_metadata(self):
         return self.request.get_metadata()
 
     def make_array(self, name):
+        if self.camera.pair_preview and name == 'main':
+            self.camera.paired_preview = self.request.make_array('lores').copy()
         return self.request.make_array(self.stream if name == 'main' else name)
+
+    @property
+    def stream(self):
+        return self.camera.stream
 
     def release(self):
         self.request.release()
@@ -30,6 +35,8 @@ class _StillCamera:
         self.real = picam
         self.preview_width = preview_width
         self.stream = 'lores'
+        self.pair_preview = False
+        self.paired_preview = None
 
     def __getattr__(self, name):
         return getattr(self.real, name)
@@ -47,7 +54,7 @@ class _StillCamera:
 
     def wait(self, job, **kwargs):
         result = self.real.wait(job, **kwargs)
-        return _Request(result, self.stream) if hasattr(result, 'make_array') else result
+        return _Request(result, self) if hasattr(result, 'make_array') else result
 
 
 class StillCapture(rc.PicameraCapture):
@@ -94,23 +101,35 @@ class StillCapture(rc.PicameraCapture):
         finally:
             self.resolution = original
 
-    def capture_still(self):
+    def _snapshot(self):
+        record = super()._snapshot()
+        record['requested_controls'] = self.requested_controls()
+        record['configured_analogue_gain'] = self.fixed_gain
+        return record
+
+    def capture_still(self, *, include_preview=False):
         self.picam.stream = 'main'
-        # No queued pre-button frame. The verifier checks the exposure start,
-        # not merely delivery time. Keep control-settling checks if still pending.
+        self.picam.pair_preview = include_preview
+        self.picam.paired_preview = None
+        # Require a post-button exposure. A pending control change still goes
+        # through full settling. An already verified stream stays configured.
         self.flush = time.monotonic_ns()
-        self.pending = True
         try:
             _, image = self.read(record_preview=False)
             received_at = datetime.now().astimezone().isoformat(timespec='milliseconds')
             record = self._snapshot()
             record['tool'] = 'camera.py'
-            record['requested_controls'] = deepcopy(self.requested_controls())
             record['stream_configuration'] = rc._diagnostic_json(self.actual_configuration)
             record['sensor_mode'] = rc._diagnostic_json(self.sensor_mode)
             return image, record, received_at
         finally:
             self.picam.stream = 'lores'
+            self.picam.pair_preview = False
+
+    def take_capture_preview(self):
+        preview = self.picam.paired_preview
+        self.picam.paired_preview = None
+        return preview
 
     def step_exposure(self, direction):
         old = self.manual_us if self.manual_us is not None else self.metadata.get('ExposureTime')
